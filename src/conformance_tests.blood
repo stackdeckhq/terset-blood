@@ -143,14 +143,17 @@ test "conformance_1_3" { provide { std.sys.Host } { suite("1.3/", .V1_3, 8, 4, "
 test "conformance_1_4" { provide { std.sys.Host } { suite("1.4/", .V1_4, 24, 16, "encoded13", .V1_3)? } }
 test "conformance_1_5" { provide { std.sys.Host } { suite("1.5/", .V1_5, 15, 18, "encoded14", .V1_4)? } }
 
-test "static rules" {
+test "static_rules_all" {
     provide { std.sys.Host } {
         let rules = fixture("static-rules")?
-        let versions: Vec<FormatVersion> = [.V1_0, .V1_1, .V1_2, .V1_3, .V1_4, .V1_5]
+        assert rules is .Object(entries) && entries.len() == 10
+        let versions: Vec<FormatVersion> = [.V1_0, .V1_1, .V1_2, .V1_3, .V1_4, .V1_5, .V1_6, .V1_7]
         for i in 0..versions.len() {
-            assert static_rules(EncodeOptions { format: versions[i] })? == string_field(rules, "1.$i")?
+            assert static_rules(EncodeOptions { format: versions[i] }) == string_field(rules, "1.$i")?
         }
-        assert static_rules(EncodeOptions.with_profile(.Readable))? == string_field(rules, "readable")?
+        assert static_rules(EncodeOptions.with_profile(.Readable)) == string_field(rules, "readable")?
+        assert static_rules(EncodeOptions.with_profile(.Compact)) == string_field(rules, "compact")?
+        assert static_rules(EncodeOptions {}) == string_field(rules, "compact")?
     }
 }
 
@@ -169,11 +172,6 @@ test "codec profile and version names" {
         let name = "1.$i"
         let v = FormatVersion.parse(name)?
         assert v.as_str() == name
-        if i > 5 {
-            let opts = EncodeOptions { format: v }
-            assert (try encode_with(.Object(JsonObject.new()), opts)).is_err()
-            assert (try static_rules(opts)).is_err()
-        }
     }
     let profiles: Vec<EncodeProfile> = [.Compact, .Readable]
     for p in profiles { assert EncodeProfile.parse(p.as_str())? == p }
@@ -212,4 +210,156 @@ test "codec shared child round trip" {
     let v = parse_json(json)?
     let text = "[2]\nx[]\n $key\n\n 1\n 2\n 3\n 4\n 5\n 6\n[]"
     positive(v, text, .V1_5, "shared child")?
+}
+
+test "conformance_1_6" { provide { std.sys.Host } { suite("1.6/", .V1_6, 4, 7, "", .V1_5)? } }
+test "conformance_1_7" { provide { std.sys.Host } { suite("1.7/", .V1_7, 44, 42, "", .V1_6)? } }
+
+test "default_encode_uses_1_7" {
+    provide { std.sys.Host } {
+        if fixture("1.7/cases")? is .Array(items) {
+            assert items.len() == 44
+            for c in items {
+                let pair = example(c)?
+                assert encode(pair.input)? == pair.expected
+            }
+        } else { fail Error.syntax("Missing cases.") }
+    }
+}
+
+// Prompt guidance at upstream commit 7ca5999.
+test "rules_cases_parity" {
+    provide { std.sys.Host } {
+        let path = std.os.env("TERSET_RULES_CASES_PATH") ?? "../terset/packages/terset/tests/rules-cases.json"
+        let data = std.sys.Fs.read_text(path) catch { _ => fail Error.syntax("Cannot read $path") }
+        if parse_json(data)? is .Array(items) {
+            assert items.len() == 29
+            for c in items {
+                std.r#test.assert_eq(string_field(c, "name")?, rules_for(string_field(c, "text")?)?, string_field(c, "rules")?)
+            }
+        } else { fail Error.syntax("Missing guidance cases.") }
+    }
+}
+
+test "paired encoder across versions and profiles" {
+    let v = parse_json(r#"[{"a":1},{"a":2},{"a":3}]"#)?
+    let options: Vec<EncodeOptions> = [EncodeOptions.with_profile(.Compact), EncodeOptions.with_profile(.Readable)]
+    for i in 0u64..8 { options.push(EncodeOptions { format: FormatVersion.parse("1.$i")? }) }
+    for opt in options {
+        let both = encode_with_rules(v, opt)?
+        assert both.text == encode_with(v, opt)?
+        assert both.rules == rules_for(both.text)?
+    }
+}
+
+test "inline depth includes bare leaves" {
+    let f = RuleFeatures {}
+    let s = "x"
+    for i in 0u64..500 { s = "[$s]" }
+    assert inline_text(read_inline(s, 0, mut f)?) == s && has_rule(f, RULE_INLINE)
+    assert (try read_inline("[$s]", 0, mut f)).err() == .Some(Error.depth_limit())
+}
+
+test "dictionary utf16 limit" {
+    let term = ""
+    for i in 0u64..128 { term.push("𐐀") }
+    assert expand_dict("@dict [\"$term\"]\na: ^0")? == "a: $term"
+    assert (try expand_dict("@dict [\"${term}x\"]\na: ^0")).is_err()
+}
+
+test "Unicode token estimates" {
+    assert estimate_tokens("hello world") == 2
+    assert estimate_tokens("from  there\t3.14!?") == 8
+    assert estimate_tokens("ab﻿cd") == 7
+    assert estimate_tokens("🐬🐬! !\r\nx") == 5
+    assert estimate_tokens("𐐀𐐀𐐀𐐀") == 2
+    assert estimate_tokens("𝟎𝟏𝟐𝟑Ⅻ௧") == 2
+    assert estimate_tokens("ᾳβá_δ") == 5
+    assert estimate_tokens("Ⅿ１௰ abc") == 2
+    assert estimate_tokens("連絡先：名前（オプション）") == 6
+}
+
+test "hostile compact inputs" {
+    let bad: Vec<str> = [
+        "[3]\nx+=9007199254740991\n\n\n", "[3]\nx+=-9223372036854775808\n\n\n",
+        "[3]\nx+=9999-12-31T23:59:59.999Z,1ms\n\n\n",
+        "[3]\nx+=2024-02-29T00:00:00.000Z,99999999999999999d\n\n\n",
+        "[3]\nx+=2025-02-29T00:00:00.000Z,1d\n\n\n",
+        "[2]\nx@####-##-##\n🐬1234\n12345678", "[2]\nx~*abcd*\na\nb",
+        "[2]\nx?.b\tx.c\nnull\t1\n2\t3", "@dict [\"abcde\"]\nx: ^",
+        "@dict [\"abcde\"]\nx: ^🐬", "[18446744073709551615]\nx\na\nb",
+        "[2]\n\"foo\"==[]\n\n", "a: {x:y,x:z}", "[2]\nx+=\n\n", "[2]\n@key\nx\ny",
+    ]
+    for s in bad { rejected(s) }
+}
+
+@timeout(ms: 600000)
+test "benchmark round trips" {
+    provide { std.sys.Host } {
+        let data = fixture("../apps/site/src/data/count-cases")?
+        if field(data, "cases")? is .Array(samples) {
+            assert samples.len() == 11
+            for sample in samples {
+                let value = field(sample, "data")?
+                let pair = encode_with_rules(value, EncodeOptions {})?
+                assert stringify_json(decode(pair.text)?) == stringify_json(value)
+                assert rules_for(pair.text)? == pair.rules
+            }
+        } else { fail Error.syntax("Missing benchmark cases.") }
+    }
+}
+
+test "surrogate template cells" {
+    let rows: Vec<str> = []
+    for i in 0u64..30 {
+        let escape = if i % 2 == 0 { "\\udfff" } else { "\\ud800" }
+        rows.push("{\"n\":${i * i % 347},\"word\":\"long_shared_affix_before_$escape${i * i % 113}_long_shared_affix_after\"}")
+    }
+    let data = std.text.join(rows, ",")
+    let value = parse_json("[$data]")?
+    let text = encode(value)?
+    assert text.starts_with("[30]\nn\tword~long_shared_affix_before_*_long_shared_affix_after\n")
+    assert text.contains("\"\\udfff0\"")
+    assert decode(text)? == value
+}
+
+test "surrogate sequence starts" {
+    let rows: Vec<str> = []
+    for i in 0u64..16 {
+        rows.push("{\"id\":\"job_\\ud800_${padded(i.to_i64(),3)}\",\"name\":\"name${i * 13 % 17}\"}")
+    }
+    let data = std.text.join(rows, ",")
+    let value = parse_json("[$data]")?
+    let text = encode(value)?
+    assert text.starts_with("[16]\nid+=\"job_\\ud800_000\"\tname~name*\n")
+    assert decode(text)? == value
+    let old = encode_with(value, EncodeOptions { format: .V1_6 })?
+    assert !old.contains("id+=") && decode(old)? == value
+}
+
+test "astral two-slot templates preserve both compact planners" {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let rows: Vec<str> = []
+    for i in 0u64..20 {
+        let j = i * 13 % 26
+        let word = "${alphabet[i..i + 1]}$i🤖🙂${i + 81}${alphabet[j..j + 1]}"
+        rows.push("{\"qty\":${i * i % 347},\"word\":\"$word\"}")
+    }
+    let data = std.text.join(rows, ",")
+    let v = parse_json("[$data]")?
+    let text = encode(v)?
+    assert text.starts_with("[20]\nqty\tword~*🤖🙂*\n")
+    assert decode(text)? == v
+    let old = encode_with(v, EncodeOptions { format: .V1_6 })?
+    assert old.starts_with("[20]\nqty\tword\n") && decode(old)? == v
+}
+
+test "inline public depth boundary" {
+    let words: Vec<str> = []
+    for i in 0u64..100 { words.push("w$i") }
+    let s = std.text.join(words, ",")
+    for i in 0u64..500 { s = "[$s]" }
+    assert encode(decode(s)?)? == s
+    assert (try decode("[$s]")).err() == .Some(Error.depth_limit())
+    assert (try rules_for("[$s]")).err() == .Some(Error.depth_limit())
 }

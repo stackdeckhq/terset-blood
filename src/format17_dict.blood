@@ -1,0 +1,193 @@
+namespace terset
+
+priv const INDEX: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+@derive(Copy, Eq)
+priv enum Piece { Word, Number, Symbol, Space }
+priv fn piece(c: u32) -> Piece {
+    if is_edge_whitespace(c) { return .Space }
+    if is_letter(c) { return .Word }
+    if is_number(c) { return .Number }
+    .Symbol
+}
+priv fn estimate_tokens(s: str) -> u64 {
+    let quarters: u64 = 0
+    let chars: Vec<u32> = []
+    let pos: u64 = 0
+    while pos < s.len() { chars.push(next_scalar(s, mut pos)) }
+    let i: u64 = 0
+    while i < chars.len() {
+        if chars[i] == 32 && i + 1 < chars.len() && !is_edge_whitespace(chars[i + 1]) { i += 1 }
+        let kind = piece(chars[i])
+        let start = i
+        let units: u64 = 0
+        while i < chars.len() && (kind != .Number || i - start < 3) && piece(chars[i]) == kind {
+            units += if chars[i] >= 65536 { 2 } else { 1 }
+            i += 1
+        }
+        quarters += match kind {
+            .Word => 4 * ((units + 6) / 7),
+            .Symbol => std.num.max(4u64, units + 2),
+            _ => 4,
+        }
+    }
+    (quarters + 3) / 4
+}
+priv fn valid_term(s: str) -> bool {
+    let n = JsonString.from_str(s).utf16_len()
+    n >= 5 && n <= 256 && !s.contains("^") && !s.contains("\n") && !s.contains("\t")
+}
+priv fn expand_dict(s: str) -> str fails { Error } {
+    let end = s.find("\n") ?? 0
+    if end < 6 { fail Error.syntax("Missing dictionary body.") }
+    let terms: Vec<str> = []
+    if parse_json(s[6..end])? is .Array(entries) && entries.len() > 0 && entries.len() <= INDEX.len() {
+        for entry in entries {
+            if entry.as_str() is .Some(t) && valid_term(t) { terms.push(t.clone()) }
+            else { fail Error.syntax("Invalid dictionary entry.") }
+        }
+    } else { fail Error.syntax("Invalid dictionary.") }
+    let out = ""
+    let start = end + 1
+    let i = start
+    while i < s.len() {
+        if s.byte(i) != '^' {
+            i += 1
+            continue
+        }
+        out.push(s[start..i])
+        i += 1
+        let b = peek(s, i)
+        if b == '^' { out.push("^") }
+        else {
+            let j: u64 = 0
+            while j < terms.len() && INDEX.byte(j) != b { j += 1 }
+            if j == terms.len() { fail Error.syntax("Invalid dictionary reference.") }
+            out.push(terms[j])
+        }
+        i += 1
+        start = i
+    }
+    out.push(s[start..])
+    out
+}
+
+priv struct Terms {
+    index: std.BTreeMap<str, u64>
+    names: Vec<str>
+    counts: Vec<u64>
+    last: Vec<u64>
+}
+priv fn record_term(mut terms: Terms, s: str, cell: u64) {
+    if s.len() < 5 || s.len() > 768 || !valid_term(s) { return }
+    if terms.index.get_cloned(s) is .Some(i) {
+        if terms.last[i] != cell {
+            terms.last[i] = cell
+            terms.counts[i] += 1
+        }
+    } else {
+        terms.index.insert(s.clone(), terms.names.len())
+        terms.names.push(s.clone())
+        terms.counts.push(1)
+        terms.last.push(cell)
+    }
+}
+priv fn component(c: u32) -> bool { c == 95 || is_letter(c) || is_number(c) }
+priv fn segments(mut terms: Terms, s: str, cell: u64) {
+    record_term(mut terms, s, cell)
+    let i: u64 = 0
+    while i < s.len() {
+        let begin = i
+        if !component(next_scalar(s, mut i)) { continue }
+        let starts: Vec<u64> = [begin]
+        loop {
+            while i < s.len() {
+                let next = i
+                if !component(next_scalar(s, mut next)) { break }
+                i = next
+            }
+            let first = if starts.len() > 4 { starts.len() - 4 } else { 0u64 }
+            for j in first..starts.len() { record_term(mut terms, s[starts[j]..i].clone(), cell) }
+            let b = peek(s, i)
+            if !(b == '-' || b == '.' || b == '/' || b == ':' || b == '@') || i + 1 >= s.len() { break }
+            let next = i + 1
+            if !component(next_scalar(s, mut next)) { break }
+            starts.push(i + 1)
+            i = next
+        }
+        if starts.len() > 4 { record_term(mut terms, s[begin..i].clone(), cell) }
+    }
+}
+priv struct Ranked { name: str, score: i64 }
+priv fn rank_term(mut best: Vec<Ranked>, name: str, score: i64) {
+    let i: u64 = 0
+    while i < best.len() {
+        if score > best[i].score || (score == best[i].score &&
+            JsonString.from_str(name).cmp_utf16(JsonString.from_str(best[i].name)) == .Less) { break }
+        i += 1
+    }
+    if i >= INDEX.len() { return }
+    if best.len() < INDEX.len() { best.push(Ranked { name: "", score: 0 }) }
+    let j = best.len() - 1
+    while j > i {
+        best[j] = best[j - 1].clone()
+        j -= 1
+    }
+    best[i] = Ranked { name: name.clone(), score: score }
+}
+priv fn candidate_terms(text: str) -> Vec<Ranked> {
+    let terms = Terms { index: std.BTreeMap.new(), names: [], counts: [], last: [] }
+    let cell: u64 = 0
+    for line in text.split("\n") {
+        for s in line.split("\t") {
+            segments(mut terms, s, cell)
+            cell += 1
+        }
+    }
+    let best: Vec<Ranked> = []
+    for i in 0..terms.names.len() {
+        if terms.counts[i] < 3 { continue }
+        let s = terms.names[i]
+        let score = terms.counts[i].to_i64() * (estimate_tokens(s).to_i64() - 2) - estimate_tokens(stringify_json_str(s)).to_i64() - 1
+        if score > 0 { rank_term(mut best, s, score) }
+    }
+    best
+}
+priv fn substitute(text: str, terms: [Ranked]) -> str {
+    let sorted: Vec<Ranked> = []
+    for term in terms { rank_term(mut sorted, term.name, JsonString.from_str(term.name).utf16_len().to_i64()) }
+    let used = Vec.filled<u64>(terms.len(), INDEX.len())
+    let header: Vec<str> = []
+    let body = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let j: u64 = 0
+        while j < sorted.len() && !text[i..].starts_with(sorted[j].name) { j += 1 }
+        if j == sorted.len() {
+            let start = i
+            if next_scalar(text, mut i) == 94 { body.push("^") }
+            body.push(text[start..i])
+        } else {
+            if used[j] == INDEX.len() {
+                used[j] = header.len()
+                header.push(stringify_json_str(sorted[j].name))
+            }
+            body.push("^")
+            body.push(INDEX[used[j]..used[j] + 1])
+            i += sorted[j].name.len()
+        }
+    }
+    let entries = std.text.join(header, ",")
+    "@dict [$entries]\n$body"
+}
+priv fn dict_candidates(text: str) -> Vec<str> {
+    let terms = candidate_terms(text)
+    let out: Vec<str> = []
+    if !terms.is_empty() {
+        let sizes: [u64; 5] = [1, 4, 8, 16, 36]
+        for size in sizes {
+            out.push(substitute(text, terms[..std.num.min(size, terms.len())]))
+            if size >= terms.len() { break }
+        }
+    }
+    out
+}

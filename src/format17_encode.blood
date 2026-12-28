@@ -1,0 +1,102 @@
+namespace terset
+
+priv fn inline_raw(s: str) -> str {
+    if (s.starts_with("[") || s.starts_with("{")) && (try parse_json(s)).ok() is .Some(v) {
+        return inline_text(v)
+    }
+    s.clone()
+}
+priv fn inline_named(s: str) -> str {
+    let end = if s.starts_with("\"") { quoted_end(s, 0) ?? s.len() } else { s.find("=") ?? s.len() }
+    if peek(s, end) != '=' || (!s.starts_with("\"") && !is_simple_segment(s[..end])) { return s.clone() }
+    "${s[..end + 1]}${inline_raw(s[end + 1..].clone())}"
+}
+priv fn inline_document(text: str) -> str {
+    let lines = text.split("\n")
+    if text.starts_with("[") && lines.len() == 1 { return inline_raw(text) }
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        i += 1
+        let count: u64 = 0
+        let keyed = false
+        if i == 1 && line.starts_with("[") && line.ends_with("]") {
+            count = std.num.parse_u64(line[1..line.len() - 1]) ?? 0
+        } else if match_entry(line, true) is .Some(e) {
+            count = std.num.parse_u64(e.count) ?? 0
+            keyed = e.keyed
+            if count == 0 && e.rest.starts_with(" ") {
+                let prefix = line[..line.len() - e.rest.len() + 1]
+                lines[i - 1] = "$prefix${inline_raw(e.rest[1..].clone())}"
+            }
+        }
+        if count == 0 { continue }
+        if count >= lines.len() - i { return text.clone() }
+        let header = lines[i].clone()
+        i += 1
+        if has_children(header) {
+            for j in 0..=count {
+                while i < lines.len() && lines[i].starts_with(" ") { i += 1 }
+                if j < count && i < lines.len() { i += 1 }
+            }
+            continue
+        }
+        let fields = header.split("\t")
+        let active: Vec<bool> = []
+        for k in 0..fields.len() {
+            let h = fields[k]
+            if k + 1 == fields.len() && h == NAMED_MARKER { break }
+            if hoisted_heading(h) { continue }
+            let b = peek(h, modifier_start(h))
+            active.push((k == 0 && (keyed || h == "id")) || b == '~' || b == '@')
+        }
+        for j in i..i + count {
+            let cells = lines[j].split("\t")
+            for k in 0..cells.len() {
+                if k >= active.len() { cells[k] = inline_named(cells[k]) }
+                else if !active[k] { cells[k] = inline_raw(cells[k]) }
+            }
+            lines[j] = std.text.join(cells, "\t")
+        }
+        i += count
+    }
+    std.text.join(lines, "\n")
+}
+priv fn flat_document(v: JsonValue) -> str {
+    if v is .Object(o) && !o.is_empty() {
+        let lines: Vec<str> = []
+        for i in o.ordered_entries_indices() {
+            let e = o.entries[i]
+            let cell = if e.value is .String(_) { encode_cell(e.value) } else { inline_text(e.value) }
+            lines.push("${key_text(e.key)}: $cell")
+        }
+        return std.text.join(lines, "\n")
+    }
+    inline_text(v)
+}
+priv struct Price { cost: u64 = std.u64.MAX, text: str = "", rules: str = "" }
+priv fn price(text: str, json: str, mut best: Price) {
+    let f = RuleFeatures {}
+    if (try read_document(text, mut f)).ok() is .Some(v) && stringify_json(v) == json {
+        let rules = if needs_v17(v, text, f) { rules17(f) } else { fitted_rules(f) }
+        let cost = estimate_tokens(text) + estimate_tokens(rules)
+        if cost < best.cost { best = Price { cost: cost, text: text.clone(), rules: move rules } }
+    }
+}
+priv fn encode17_with_rules(v: JsonValue) -> EncodedWithRules fails { Error } {
+    let json = stringify_json(v)
+    let compact = encode_compact(v, .V17)
+    let inline = inline_document(compact)
+    let flat = flat_document(v)
+    let best = Price {}
+    price(compact, json, mut best)
+    if inline != compact { price(inline, json, mut best) }
+    if flat != inline && flat != compact { price(flat, json, mut best) }
+    if best.cost == std.u64.MAX { fail Error.invalid_input("No Format 1.7 candidate.") }
+    let candidates = dict_candidates(best.text)
+    for candidate in candidates { price(candidate, json, mut best) }
+    EncodedWithRules { text: best.text.clone(), rules: best.rules.clone() }
+}
+priv fn encode17(v: JsonValue) -> str fails { Error } {
+    encode17_with_rules(v)?.text.clone()
+}

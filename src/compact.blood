@@ -1,0 +1,525 @@
+namespace terset
+
+@derive(Copy, Eq)
+priv enum CompactProfile { Ecma16, Rust16, V17 }
+priv const SAFE: i64 = 9007199254740991
+priv const UNITS: [(str, i64); 5] = [("d", 86400000), ("h", 3600000), ("m", 60000), ("s", 1000), ("ms", 1)]
+priv struct Sequence { start: i64, step: i64 = 1, prefix: str = "", suffix: str = "", pad: u64 = 0, original: Option<JsonString> = .None }
+priv struct Template { pre: str, mid: str = "", post: str, blank: str = "" }
+priv enum ColumnModifier {
+    None
+    Const(JsonValue)
+    SeqInt(Sequence)
+    SeqStr(Sequence)
+    SeqIso(Sequence)
+    Template(Template)
+    Default(JsonValue)
+    Iso(IsoModifier)
+}
+priv fn hoisted(m: ColumnModifier) -> bool {
+    m is .Const(_) || m is .SeqInt(_) || m is .SeqStr(_) || m is .SeqIso(_)
+}
+priv fn padded(n: i64, width: u64) -> str {
+    let s = "$n"
+    let zeros = ""
+    while zeros.len() + s.len() < width { zeros.push("0") }
+    "$zeros$s"
+}
+
+// Howard Hinnant's March-based civil calendar, relative to the Unix epoch.
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = if y < 0 { (y - 399) / 400 } else { y / 400 }
+    let yo = y - era * 400
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    era * 146097 + yo * 365 + yo / 4 - yo / 100 + (153 * mp + 2) / 5 + day - 1 - 719468
+}
+priv fn format_iso_utc(ms: i64) -> str fails { Error } {
+    if ms < -62167219200000 || ms >= 253402300800000 { fail Error.syntax("Timestamp out of range.") }
+    let days = if ms < 0 { (ms - 86399999) / 86400000 } else { ms / 86400000 }
+    let t = ms - days * 86400000
+    let z = days + 719468
+    let era = if z < 0 { (z - 146096) / 146097 } else { z / 146097 }
+    let d = z - era * 146097
+    let yo = (d - d / 1460 + d / 36524 - d / 146096) / 365
+    let doy = d - (365 * yo + yo / 4 - yo / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = era * 400 + yo
+    if month <= 2 { year += 1 }
+    "${padded(year,4)}-${padded(month,2)}-${padded(day,2)}T${padded(t / 3600000,2)}:${padded(t / 60000 % 60,2)}:${padded(t / 1000 % 60,2)}.${padded(t % 1000,3)}Z"
+}
+priv fn utc_shape(s: str) -> bool {
+    let i: u64 = 0
+    s.len() == 24 && shape(s, mut i, "####-##-##T##:##:##.###Z")
+}
+priv fn parse_iso_utc(s: str) -> i64 fails { Error } {
+    if !utc_shape(s) { fail Error.syntax("Invalid timestamp.") }
+    let days = days_from_civil(std.num.parse_i64(s[..4]) ?? 0, std.num.parse_i64(s[5..7]) ?? 0, std.num.parse_i64(s[8..10]) ?? 0)
+    let ms = days * 86400000 + (std.num.parse_i64(s[11..13]) ?? 0) * 3600000 +
+        (std.num.parse_i64(s[14..16]) ?? 0) * 60000 + (std.num.parse_i64(s[17..19]) ?? 0) * 1000 + (std.num.parse_i64(s[20..23]) ?? 0)
+    if format_iso_utc(ms)? != s { fail Error.syntax("Invalid UTC date.") }
+    ms
+}
+priv fn safe_integer(s: str) -> i64 fails { Error } {
+    let n = std.num.parse_i64(s) ?? std.i64.MAX
+    if n < -SAFE || n > SAFE || "$n" != s { fail Error.syntax("Invalid safe integer.") }
+    n
+}
+// A forbidden three-byte scalar preserves byte offsets and UTF-16 length.
+// Only the scan uses it. The emitted cells retain the original code units.
+priv fn scan_string(s: JsonString) -> str {
+    if s.as_str() is .Some(text) { return text }
+    let bytes: Vec<u8> = []
+    let raw = s.as_bytes()
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == 0xed && i + 2 < raw.len() && raw[i + 1] >= 0xa0 {
+            bytes.push(0xe2)
+            bytes.push(0x80)
+            bytes.push(0xa8)
+            i += 3
+        } else {
+            bytes.push(raw[i])
+            i += 1
+        }
+    }
+    std.text.from_utf8(bytes) ?? ""
+}
+priv fn replace_span(s: JsonString, begin: u64, end: u64, left: u64, right: u64, insert: str) -> JsonString {
+    let bytes: Vec<u8> = []
+    let raw = s.as_bytes()
+    for b in raw[begin..left] { bytes.push(b) }
+    for j in 0..insert.len() { bytes.push(insert.byte(j)) }
+    for b in raw[right..end] { bytes.push(b) }
+    if (try std.text.from_utf8(bytes)).ok() is .Some(text) { return JsonString.from_str(text) }
+    JsonString { repr: .Wtf8(move bytes) }
+}
+priv fn str_seq(s: str) -> Sequence fails { Error } {
+    let end = s.len()
+    while end > 0 && !decimal(s.byte(end - 1)) { end -= 1 }
+    let i = end
+    while i > 0 && decimal(s.byte(i - 1)) { i -= 1 }
+    if i == end { fail Error.syntax("No sequence digits.") }
+    let start = std.num.parse_i64(s[i..end]) ?? std.i64.MAX
+    if start > SAFE { fail Error.syntax("String sequence out of range.") }
+    Sequence { start: start, prefix: s[..i].clone(), suffix: s[end..].clone(), pad: end - i }
+}
+priv fn sequence_value(m: ColumnModifier, row: u64) -> JsonValue fails { Error } {
+    let seq = match m {
+        .SeqInt(q) | .SeqStr(q) | .SeqIso(q) => q.clone(),
+        .Const(v) => return v.deep_clone(),
+        _ => fail Error.syntax("Missing sequence."),
+    }
+    let delta = row.to_i64().checked_mul(seq.step) ?? std.i64.MAX
+    let n = seq.start.checked_add(delta) ?? std.i64.MAX
+    if n < -SAFE || n > SAFE { fail Error.syntax("Sequence out of range.") }
+    if m is .SeqInt(_) { return .Number(n.to_f64()) }
+    if m is .SeqIso(_) { return JsonValue.from_str(format_iso_utc(n)?) }
+    if n < 0 { fail Error.syntax("Negative string sequence.") }
+    if seq.original is .Some(raw) {
+        return .String(replace_span(raw, 0, raw.len(), seq.prefix.len(), raw.len() - seq.suffix.len(), padded(n, seq.pad)))
+    }
+    JsonValue.from_str("${seq.prefix}${padded(n,seq.pad)}${seq.suffix}")
+}
+priv fn parse_sequence(spec: str) -> ColumnModifier fails { Error } {
+    let end = if spec.starts_with("\"") { quoted_end(spec, 0) ?? 0 } else { spec.find(",") ?? spec.len() }
+    if end == 0 || (end < spec.len() && spec.byte(end) != ',') { fail Error.syntax("Invalid sequence.") }
+    let start = spec[..end]
+    let step: i64 = 1
+    if end < spec.len() {
+        let tail = spec[end + 1..]
+        if utc_shape(start) {
+            let pos: u64 = 0
+            if digits(tail, mut pos) {
+                for unit in UNITS {
+                    if tail[pos..] == unit.0 {
+                        let ms = safe_integer(tail[..pos])?.checked_mul(unit.1) ?? std.i64.MAX
+                        if ms <= 0 || ms > SAFE { fail Error.syntax("Invalid time step.") }
+                        return .SeqIso(Sequence { start: parse_iso_utc(start)?, step: ms })
+                    }
+                }
+            }
+        }
+        step = safe_integer(tail)?
+        if step == 0 { fail Error.syntax("Zero sequence step.") }
+    }
+    if (try safe_integer(start)).ok() is .Some(n) { return .SeqInt(Sequence { start: n, step: step }) }
+    let s = start.clone()
+    let original: Option<JsonString> = .None
+    if start.starts_with("\"") {
+        let word = parse_json_string_literal(start, false)?
+        s = scan_string(word)
+        if word.has_lone_surrogates() { original = .Some(move word) }
+    }
+    else if !safe_id(start) { fail Error.syntax("Invalid sequence start.") }
+    let q = str_seq(s)?
+    q.original = move original
+    q.step = step
+    .SeqStr(move q)
+}
+
+priv fn forbidden(c: u32) -> bool { is_trouble_char(c) || c == 42 || c == 61 || c == 126 }
+priv fn valid_affix(s: str) -> bool {
+    for c in s.chars() { if forbidden(c) { return false } }
+    true
+}
+priv fn template_inner(raw: str) -> JsonString fails { Error } {
+    if raw.starts_with("\"") { return parse_json_string_literal(raw, false)? }
+    if !safe_id(raw) { fail Error.syntax("Invalid template text.") }
+    JsonString.from_str(raw)
+}
+priv fn apply_template(t: Template, raw: str) -> JsonValue fails { Error } {
+    let units = units_of(JsonString.from_str(t.pre))
+    let split = t.mid == ""
+    for u in units_of(template_inner(raw)?) {
+        if u == 124 && !split {
+            units.append_move(units_of(JsonString.from_str(t.mid)))
+            split = true
+        } else { units.push(u) }
+    }
+    if !split { fail Error.syntax("Expected template separator.") }
+    units.append_move(units_of(JsonString.from_str(t.post)))
+    .String(from_units(units))
+}
+priv fn parse_template(body: str, mut f: RuleFeatures) -> Template fails { Error } {
+    let pieces = body.split("*")
+    if pieces.len() < 2 || pieces.len() > 3 { fail Error.syntax("Invalid template.") }
+    let mid = ""
+    if pieces.len() == 3 {
+        mid = pieces[1].clone()
+        if JsonString.from_str(mid).utf16_len() < 4 || mid.contains("|") || !valid_affix(mid) { fail Error.syntax("Invalid middle.") }
+        add_rule(mut f, RULE_TEMPLATE_MID)
+    } else { add_rule(mut f, RULE_TEMPLATE_ONE) }
+    let tail = pieces[pieces.len() - 1]
+    let eq = tail.find("=") ?? tail.len()
+    let blank = ""
+    if eq < tail.len() {
+        blank = tail[eq + 1..].clone()
+        template_inner(blank)?
+        add_rule(mut f, RULE_DEFAULT_COL)
+    }
+    if !valid_affix(pieces[0]) || !valid_affix(tail[..eq]) { fail Error.syntax("Invalid affix.") }
+    Template { pre: pieces[0].clone(), mid: move mid, post: tail[..eq].clone(), blank: move blank }
+}
+priv fn modifier_start(s: str) -> u64 {
+    if s.starts_with("\"") { return quoted_end(s, 0) ?? s.len() }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '=' || b == '+' || b == '~' || b == '@' { return i }
+    }
+    s.len()
+}
+priv fn hoisted_heading(s: str) -> bool {
+    let rest = s[modifier_start(s)..]
+    rest.starts_with("==") || rest.starts_with("+=")
+}
+priv fn parse_modifier(rest: str, depth: u64, mut f: RuleFeatures) -> ColumnModifier fails { Error } {
+    let ignored = RuleFeatures {}
+    if rest == "" { return .None }
+    if rest.starts_with("==") {
+        add_rule(mut f, RULE_CONST_COL)
+        return .Const(read_cell(rest[2..].clone(), depth, mut ignored)?)
+    }
+    if rest.starts_with("+=") {
+        add_rule(mut f, RULE_SEQ_COL)
+        return parse_sequence(rest[2..])?
+    }
+    if rest.starts_with("=") {
+        add_rule(mut f, RULE_DEFAULT_COL)
+        return .Default(read_cell(rest[1..].clone(), depth, mut ignored)?)
+    }
+    if rest.starts_with("~") {
+        add_rule(mut f, RULE_TEMPLATE_COL)
+        return .Template(parse_template(rest[1..].clone(), mut f)?)
+    }
+    if rest.starts_with("@") {
+        add_rule(mut f, RULE_ISO)
+        return .Iso(iso_parse(rest[1..].clone())?)
+    }
+    fail Error.syntax("Invalid modifier.")
+}
+priv struct Header { path: Vec<JsonString>, prefix: str, nullable: u64, modifier: ColumnModifier }
+priv fn read_header(s: str, depth: u64, mut f: RuleFeatures) -> Header fails { Error } {
+    let path: Vec<JsonString> = []
+    let end = modifier_start(s)
+    let base = s[..end].clone()
+    let nullable: u64 = 0
+    if base.starts_with("\"") { path.push(read_key(base)?) }
+    else {
+        for seg in base.split(".") {
+            let n = seg.len()
+            if seg.ends_with("?") {
+                if nullable > 0 { fail Error.syntax("Duplicate nullable marker.") }
+                nullable = path.len() + 1
+                add_rule(mut f, RULE_NULLABLE_NESTED)
+                n -= 1
+            }
+            if !is_simple_segment(seg[..n]) || path.len() >= MAX_HEADER_SEGMENTS { fail Error.syntax("Invalid header path.") }
+            path.push(JsonString.from_str(seg[..n].clone()))
+        }
+    }
+    if nullable >= path.len() || (nullable > 0 && end < s.len()) { fail Error.syntax("Invalid nullable path.") }
+    let m = parse_modifier(s[end..].clone(), depth + path.len(), mut f)?
+    Header { path: move path, prefix: "$s=", nullable: nullable, modifier: move m }
+}
+
+@derive(Copy)
+priv struct CompactStats {
+    profile: Option<CompactProfile> = .None
+    used: bool = false
+    saved: u64 = 0
+}
+priv struct Encoding { suffix: str = "", cells: Vec<str> = [], gain: i64 = 0 }
+
+priv fn sequence_spec(a: JsonValue, b: JsonValue, profile: CompactProfile) -> str fails { Error } {
+    let start = ""
+    let step: i64 = 0
+    if a is .Number(_) && b is .Number(_) {
+        start = stringify_json(a)
+        step = safe_integer(stringify_json(b))? - safe_integer(start)?
+    } else if a is .String(ax) && b is .String(by) {
+        if profile == .Rust16 && (ax.has_lone_surrogates() || by.has_lone_surrogates()) { return "" }
+        let x = scan_string(ax)
+        let y = scan_string(by)
+        if (try parse_iso_utc(x)).ok() is .Some(t) && (try parse_iso_utc(y)).ok() is .Some(u) && u > t {
+            for unit in UNITS {
+                if (u - t) % unit.1 == 0 { return "$x,${(u - t) / unit.1}${unit.0}" }
+            }
+        }
+        let q = str_seq(x)?
+        if profile != .Rust16 {
+            let len = JsonString.from_str(q.prefix).utf16_len()
+            let units = units_of(ax)
+            for i in 0..len {
+                let u = units[i]
+                if u == 10 || u == 13 || u == 0x2028 || u == 0x2029 { return "" }
+            }
+        }
+        step = str_seq(y)?.start - q.start
+        start = if safe_id(x) && !x.starts_with("\"") && !x.contains(",") &&
+            (try safe_integer(x)).is_err() && !utc_shape(x) { x.clone() } else { stringify_json(a) }
+    }
+    if step == 0 || step < -SAFE || step > SAFE { return "" }
+    if step == 1 { start } else { "$start,$step" }
+}
+priv fn sequence_heading(slots: [Slot], profile: CompactProfile) -> str fails { Error } {
+    let spec = sequence_spec(slots[0].value, slots[1].value, profile)?
+    if spec == "" { return "" }
+    let m = parse_sequence(spec)?
+    for item in slots { if sequence_value(m, item.row)? != item.value { return "" } }
+    "+=$spec"
+}
+
+priv fn common_template(strings: [str], ecma: bool) -> Template {
+    let first = strings[0]
+    let left = first.len()
+    let right = first.len()
+    for s in strings {
+        left = std.num.min(left, s.len())
+        right = std.num.min(right, s.len())
+        let i: u64 = 0
+        while i < left && first.byte(i) == s.byte(i) { i += 1 }
+        left = i
+        i = 0
+        while i < right && first.byte(first.len() - 1 - i) == s.byte(s.len() - 1 - i) { i += 1 }
+        right = i
+    }
+    let i: u64 = 0
+    let prefix: u64 = 0
+    while i < left {
+        let c = next_scalar(first, mut i)
+        if i > left || forbidden(c) || (prefix == 0 && is_edge_whitespace(c)) { break }
+        prefix = i
+    }
+    let pre = first[..prefix].clone()
+    let keep = std.u64.MAX
+    for s in strings {
+        let n = if ecma { JsonString.from_str(s[prefix..].clone()).utf16_len() } else { s.len() - prefix }
+        keep = std.num.min(keep, n)
+    }
+    i = first.len() - right
+    while i < first.len() && (first.byte(i) & 192) == 128 { i += 1 }
+    let suffix = i
+    let total: u64 = 0
+    while i < first.len() {
+        let at = i
+        let c = next_scalar(first, mut i)
+        total += if ecma { if c >= 65536 { 2u64 } else { 1u64 } } else { i - at }
+        if forbidden(c) || (i == first.len() && is_edge_whitespace(c)) {
+            suffix = i
+            total = 0
+        }
+    }
+    while total > keep && suffix < first.len() {
+        let at = suffix
+        let c = next_scalar(first, mut suffix)
+        total -= if ecma { if c >= 65536 { 2u64 } else { 1u64 } } else { suffix - at }
+    }
+    Template { pre: move pre, post: first[suffix..].clone() }
+}
+priv fn interior(inners: [str], ecma: bool) -> str {
+    if inners.len() < 3 { return "" }
+    let shortest = std.u64.MAX
+    let k: u64 = 0
+    for j in 0..inners.len() {
+        let n = JsonString.from_str(inners[j]).utf16_len()
+        if n < shortest {
+            shortest = n
+            k = j
+        }
+    }
+    if shortest < 5 || shortest > 128 { return "" }
+    let base = inners[k]
+    let best = ""
+    let size: u64 = 0
+    let start: u64 = 0
+    while start < base.len() {
+        let end = start
+        let units: u64 = 0
+        let count: u64 = 0
+        let last = start
+        while end < base.len() {
+            let c = next_scalar(base, mut end)
+            if forbidden(c) || c == 124 || (ecma && count >= 4 && c >= 65536) { break }
+            units += if c >= 65536 { 2 } else { 1 }
+            count += 1
+            if ecma && count <= 4 && units > 4 { break }
+            if ecma { count = units }
+            if count < 4 { continue }
+            let shared = for s in inners { if !s.contains(base[start..end]) { break false } } else { true }
+            if !shared { break }
+            last = end
+        }
+        if last > start {
+            let mid = base[start..last].clone()
+            let n = JsonString.from_str(mid).utf16_len()
+            if n > size {
+                let valid = for s in inners {
+                    let at = s.find(mid) ?? s.len()
+                    if s[..at].contains("|") { break false }
+                } else { true }
+                if valid {
+                    size = n
+                    best = move mid
+                }
+            }
+        }
+        next_scalar(base, mut start)
+    }
+    best
+}
+priv fn inner_cell(s: str, lone: bool) -> str {
+    if safe_id(s) && !s.starts_with("\"") && !(lone && is_entry_lookalike(s)) { return s.clone() }
+    stringify_json_str(s)
+}
+priv fn frequent(cells: [str], latest: bool) -> Option<u64> {
+    let freq: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for s in cells { freq.insert(s.clone(), (freq.get_cloned(s) ?? 0) + 1) }
+    let count: u64 = 0
+    let at: u64 = 0
+    for i in 0..cells.len() {
+        let n = freq.get_cloned(cells[i]) ?? 0
+        if n > count {
+            count = n
+            at = i
+        }
+    }
+    if count < 2 || (latest && (count < 3 || count * 5 < cells.len() * 3)) { return .None }
+    .Some(at)
+}
+priv fn consider(mut best: Encoding, base: i64, heading: str, cells: [str], blank: str) {
+    let gain = base - heading.len().to_i64()
+    for s in cells { if s != blank { gain -= s.len().to_i64() } }
+    if gain <= best.gain { return }
+    let values: Vec<str> = []
+    for s in cells { values.push(if s == blank { "" } else { s.clone() }) }
+    best = Encoding { suffix: heading.clone(), cells: move values, gain: gain }
+}
+priv fn choose_column_modifier(c: Column, n: u64, id: bool, lone: bool, profile: CompactProfile) -> Encoding {
+    let best = Encoding {}
+    if n < 3 || c.slots.len() < 2 || c.heading.contains("?.") { return best }
+    let all = c.slots.len() == n
+    let latest = profile == .V17
+    let cells: Vec<str> = []
+    let strings: Vec<str> = []
+    let base: i64 = 0
+    let same = true
+    for slot in c.slots {
+        let raw = positional_cell(slot.value, id, false)
+        base += raw.len().to_i64()
+        if !cells.is_empty() && raw != cells[0] { same = false }
+        cells.push(move raw)
+        if slot.value is .String(s) && (profile != .Rust16 || !s.has_lone_surrogates()) {
+            strings.push(scan_string(s))
+        }
+    }
+    if all {
+        let price = base + n.to_i64() - 1
+        if same {
+            let header = "==${encode_cell(c.slots[0].value)}"
+            if price > header.len().to_i64() { return Encoding { suffix: move header } }
+        }
+        if (try sequence_heading(c.slots, profile)).ok() is .Some(h) && h != "" && price > h.len().to_i64() {
+            return Encoding { suffix: h.clone() }
+        }
+        if frequent(cells, latest) is .Some(i) {
+            let blank = encode_cell(c.slots[i].value)
+            if !blank.starts_with("=") {
+                let encoded: Vec<str> = []
+                for item in c.slots { encoded.push(encode_cell(item.value)) }
+                consider(mut best, base, "=$blank", encoded, blank)
+            }
+        }
+    }
+    if strings.len() != c.slots.len() { return best }
+    let t = common_template(strings, profile != .Rust16)
+    let inners: Vec<str> = []
+    let encoded: Vec<str> = []
+    for j in 0..strings.len() {
+        let s = strings[j]
+        let inner = s[t.pre.len()..s.len() - t.post.len()].clone()
+        if c.slots[j].value is .String(raw) && raw.has_lone_surrogates() {
+            let at = t.pre.len()
+            encoded.push(stringify_json_string(replace_span(raw, at, raw.len() - t.post.len(), at, at, "")))
+        } else { encoded.push(inner_cell(inner, lone)) }
+        inners.push(move inner)
+    }
+    let heading = "~${t.pre}*${t.post}"
+    consider(mut best, base, heading, encoded, "")
+    if all && frequent(encoded, latest) is .Some(i) && !encoded[i].contains("*") {
+        consider(mut best, base, "$heading=${encoded[i]}", encoded, encoded[i])
+    }
+    let mid = interior(inners, profile != .Rust16)
+    if mid != "" {
+        let two: Vec<str> = []
+        for j in 0..inners.len() {
+            let s = inners[j]
+            if (try s.find(mid)).ok() is .Some(i) {
+                if c.slots[j].value is .String(raw) && raw.has_lone_surrogates() {
+                    let at = t.pre.len() + i
+                    two.push(stringify_json_string(replace_span(raw, t.pre.len(), raw.len() - t.post.len(), at, at + mid.len(), "|")))
+                } else { two.push(inner_cell("${s[..i]}|${s[i + mid.len()..]}", lone)) }
+            }
+        }
+        if two.len() == inners.len() { consider(mut best, base, "~${t.pre}*$mid*${t.post}", two, "") }
+    }
+    if latest && iso_mask(strings) is .Some(m) && iso_savings(m, base, strings.len()) > best.gain {
+        let packed: Vec<str> = []
+        for s in strings { packed.push(iso_pack(m, s)) }
+        return Encoding { suffix: "@${m.mask}", cells: move packed }
+    }
+    best
+}
+
+priv fn encode_compact(v: JsonValue, profile: CompactProfile) -> str {
+    let stats = CompactStats { profile: .Some(profile) }
+    let base = planned(v, .V1_4, mut stats)
+    let child = child_candidate(v, base, .Some(profile))
+    let use_child = base.len().to_i64() - child.len().to_i64() >= 256
+    if !use_child && (!stats.used || stats.saved >= 64) { return base }
+    let compact = if use_child { move child } else { move base }
+    let plain = write_format(v, .V1_5)
+    if plain.len().to_i64() - compact.len().to_i64() >= 32 { compact } else { plain }
+}

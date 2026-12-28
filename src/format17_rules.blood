@@ -1,0 +1,42 @@
+namespace terset
+
+priv const ADDED_RULES: [(u32, str); 4] = [
+    (RULE_TEMPLATE_MID, "col~p*m*s splits a cell at | and writes p+left+m+right+s."),
+    (RULE_ISO, "col@mask fills each # in mask with the cell's next digit."),
+    (RULE_INLINE, "Unquoted words in {} and [] are strings; true, false, null and numbers keep their types."),
+    (RULE_DICT, "@dict lists text; ^0 to ^z insert entry 0 to 35 and ^^ is ^."),
+]
+priv fn rules17(f: RuleFeatures) -> str {
+    let mixed = has_rule(f, RULE_EMPTY) && has_rule(f, RULE_DEFAULT_COL)
+    let parts: Vec<str> = []
+    for r in FITTED_RULES {
+        if !has_rule(f, r.0) { continue }
+        if r.0 == RULE_JSON && has_rule(f, RULE_INLINE) { continue }
+        if r.0 == RULE_DEFAULT_COL && mixed { continue }
+        if r.0 == RULE_TEMPLATE_COL && !has_rule(f, RULE_TEMPLATE_ONE) { continue }
+        if r.0 == RULE_EMPTY && mixed { parts.push("Blank cells mean absent, except under col=v, where they mean v.") }
+        else if r.0 == RULE_DEFAULT_COL { parts.push("col=v gives blank cells the value v.") }
+        else if r.0 == RULE_NESTED { parts.push("Header a.b is nested field b inside object a, not a field named a.b.") }
+        else if r.0 == RULE_TEMPLATE_COL { parts.push("col~p*s writes each cell as p+cell+s.") }
+        else { parts.push(r.1.clone()) }
+    }
+    for r in ADDED_RULES { if has_rule(f, r.0) { parts.push(r.1.clone()) } }
+    std.text.join(parts, " ")
+}
+priv fn static_compact_rules(latest: bool) -> str {
+    let parts: Vec<str> = []
+    for r in FITTED_RULES {
+        if r.0 == RULE_DEFAULT_COL || (latest && r.0 == RULE_JSON) { continue }
+        if r.0 == RULE_EMPTY { parts.push("Blank cells mean absent, except under col=v, where they mean v (or p+v+s under col~p*s=v).") }
+        else if r.0 == RULE_BREAK_ROW { parts.push("A break row whose cells are all name=value lists all its fields by name.") }
+        else if latest { parts.push(rules17(RuleFeatures { bits: r.0 | RULE_TEMPLATE_ONE })) }
+        else { parts.push(r.1.clone()) }
+    }
+    if latest {
+        for r in ADDED_RULES {
+            if r.0 == RULE_DICT { parts.push("In a document starting with @dict, ${r.1}") }
+            else { parts.push(r.1.clone()) }
+        }
+    }
+    std.text.join(parts, " ")
+}

@@ -1,0 +1,93 @@
+namespace terset
+
+priv fn stops_word(b: u8) -> bool {
+    match b { ',' | ':' | '{' | '}' | '[' | ']' | '"' | '\\' => true, _ => false }
+}
+priv fn inline_word(k: JsonString) -> str {
+    if k.as_str() is .Some(s) && is_bare(s) {
+        for i in 0..s.len() { if stops_word(s.byte(i)) { return stringify_json_string(k) } }
+        return s
+    }
+    stringify_json_string(k)
+}
+priv fn write_inline(v: JsonValue, mut out: str) {
+    match v {
+        .String(s) => out.push(inline_word(s)),
+        .Array(a) => {
+            out.push("[")
+            for i in 0..a.len() {
+                if i > 0 { out.push(",") }
+                write_inline(a[i], mut out)
+            }
+            out.push("]")
+        },
+        .Object(o) => {
+            out.push("{")
+            let comma = false
+            for i in o.ordered_entries_indices() {
+                if comma { out.push(",") }
+                comma = true
+                out.push(inline_word(o.entries[i].key))
+                out.push(":")
+                write_inline(o.entries[i].value, mut out)
+            }
+            out.push("}")
+        },
+        _ => write_json_value(v, mut out),
+    }
+}
+priv fn inline_text(v: JsonValue) -> str {
+    let out = ""
+    write_inline(v, mut out)
+    out
+}
+priv fn inline_token(s: str, mut at: u64) -> str {
+    let start = at
+    while at < s.len() && !stops_word(s.byte(at)) { at += 1 }
+    s[start..at].clone()
+}
+priv fn bare_word(s: str, mut f: RuleFeatures) -> JsonString fails { Error } {
+    if !is_bare(s) { fail Error.syntax("Invalid inline word.") }
+    add_rule(mut f, RULE_INLINE)
+    JsonString.from_str(s)
+}
+priv fn inline_value(s: str, mut at: u64, depth: u64, mut f: RuleFeatures) -> JsonValue fails { Error } {
+    if depth > MAX_JSON_DEPTH { fail Error.depth_limit() }
+    if take_byte(s, mut at, '[') {
+        let items: Vec<JsonValue> = []
+        if !take_byte(s, mut at, ']') {
+            loop {
+                items.push(inline_value(s, mut at, depth + 1, mut f)?)
+                if take_byte(s, mut at, ']') { break }
+                if !take_byte(s, mut at, ',') { fail Error.syntax("Invalid inline array.") }
+            }
+        }
+        return .Array(move items)
+    }
+    if take_byte(s, mut at, '{') {
+        let o = JsonObject.new()
+        if !take_byte(s, mut at, '}') {
+            loop {
+                let k = if peek(s, at) == '"' { read_string(s, mut at)? }
+                    else { bare_word(inline_token(s, mut at), mut f)? }
+                if !take_byte(s, mut at, ':') { fail Error.syntax("Expected colon.") }
+                set_unique(mut o, move k, inline_value(s, mut at, depth + 1, mut f)?)?
+                if take_byte(s, mut at, '}') { break }
+                if !take_byte(s, mut at, ',') { fail Error.syntax("Invalid inline object.") }
+            }
+        }
+        return .Object(move o)
+    }
+    if peek(s, at) == '"' { return .String(read_string(s, mut at)?) }
+    let token = inline_token(s, mut at)
+    if token == "true" || token == "false" || token == "null" || is_number_like(token) {
+        return parse_json_at_depth(token, depth)?
+    }
+    .String(bare_word(token, mut f)?)
+}
+priv fn read_inline(s: str, depth: u64, mut f: RuleFeatures) -> JsonValue fails { Error } {
+    let at: u64 = 0
+    let v = inline_value(s, mut at, depth, mut f)?
+    if at != s.len() { fail Error.syntax("Trailing inline data.") }
+    v
+}

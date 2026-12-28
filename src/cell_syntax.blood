@@ -1,6 +1,6 @@
 namespace terset
 @derive(Copy)
-priv struct RuleFeatures { bits: u32 = 0 }
+priv struct RuleFeatures { bits: u32 = 0, latest: bool = false }
 priv const RULE_TABLE: u32 = 1 << 0
 priv const RULE_EMPTY: u32 = 1 << 1
 priv const RULE_NAMED: u32 = 1 << 2
@@ -71,7 +71,12 @@ priv fn note_cell(s: str, mut f: RuleFeatures) {
 // Container parsing is the extension point for inline values. Preserve depth
 // failures when adding a syntax-only fallback and record its features here.
 priv fn read_container(s: str, depth: u64, mut features: RuleFeatures) -> JsonValue fails { Error } {
-    parse_json_at_depth(s, depth)?
+    parse_json_at_depth(s, depth) catch {
+        e => {
+            if e.kind == .DepthLimit { fail Error.depth_limit() }
+            read_inline(s, depth, mut features)?
+        },
+    }
 }
 
 priv fn read_cell(s: str, depth: u64, mut f: RuleFeatures) -> JsonValue fails { Error } {
