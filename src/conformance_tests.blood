@@ -113,9 +113,12 @@ priv fn suite(dir: str, format: FormatVersion, count: u64, bad: u64, previous: s
             if previous != "" && c is .Object(o) && o.contains_key(previous) {
                 comparisons += 1
                 positive(pair.input, string_field(c, previous)?, old, name)?
+            } else if format == .V1_4 {
+                comparisons += 1
+                positive(pair.input, pair.expected, old, name)?
             }
         }
-        let expected: u64 = match format { .V1_3 | .V1_5 => 1, .V1_4 => 18, _ => 0 }
+        let expected: u64 = match format { .V1_3 | .V1_5 => 1, .V1_4 => count, _ => 0 }
         assert comparisons == expected
         assert recipes == (if format == .V1_0 { 3u64 } else { 0u64 })
     } else { fail Error.syntax("Expected cases") }
