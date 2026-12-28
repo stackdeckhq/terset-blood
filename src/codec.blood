@@ -63,8 +63,9 @@ priv fn plan_entry(name: str, v: JsonValue, depth: u64, format: FormatVersion, b
             let nested = plan_entry(child, entry.value, depth + 1, format, form, mut stats)
             bytes += nested.bytes
             path.push(nested.text)
-            if bytes >= base.bytes { return base.clone() }
         }
+        // Later siblings still contribute to compact layout selection.
+        if bytes >= base.bytes { return base.clone() }
         return Measured { bytes: bytes, text: move path }
     }
     base.clone()
