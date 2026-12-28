@@ -422,3 +422,9 @@ test "quoted modifiers and child headings" {
         positive(value, expected, .V1_7, key)?
     }
 }
+
+test "sparse nesting counts toward compact selection with break rows" {
+    let value = parse_json(r#"{"t":[{"a":"v0z","d":{"y":"w0","z":"m0"},"c2":"s2","c3":"s3"},{"a":"v2q","d":{"x":"p3"},"c2":"s1","c3":"s7"},{"xxx":"g0"},{"a":"v4z","d":{"y":"w3"},"c2":"s0","c3":"s0"},{"xxx":"g1"}]}"#)?
+    positive(value, "t[5]:\na\td\tc2\tc3\tname=value\nv0z\t{\"y\":\"w0\",\"z\":\"m0\"}\ts2\ts3\nv2q\t{\"x\":\"p3\"}\ts1\ts7\nxxx=g0\nv4z\t{\"y\":\"w3\"}\ts0\ts0\nxxx=g1", .V1_6, "sparse break rows")?
+    positive(value, "t: [{a:v0z,d:{y:w0,z:m0},c2:s2,c3:s3},{a:v2q,d:{x:p3},c2:s1,c3:s7},{xxx:g0},{a:v4z,d:{y:w3},c2:s0,c3:s0},{xxx:g1}]", .V1_7, "sparse break rows")?
+}

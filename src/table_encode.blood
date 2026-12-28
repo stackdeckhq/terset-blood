@@ -236,8 +236,8 @@ priv fn render_columns(cols: [Column], keys: [str], ids: bool, lone_ids: bool, b
         let enc = Encoding {}
         if !broken && !protected && stats.profile is .Some(profile) {
             enc = choose_column_modifier(c, plan.rows.len(), j == 0 && ids, false, profile)
-            if c.sparse { stats.used = true }
         }
+        if stats.profile.is_some() && c.sparse { stats.used = true }
         if !enc.suffix.starts_with("==") && !enc.suffix.starts_with("+=") { active += 1 }
         modifiers.push(move enc)
     }
