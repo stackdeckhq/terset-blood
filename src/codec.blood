@@ -252,7 +252,7 @@ priv fn read_body(text: str, mut f: RuleFeatures) -> JsonValue fails { Error } {
         return read_cell(text, 0, mut f)?
     }
     let root = JsonObject.new()
-    let parents: Vec<Vec<JsonString>> = []
+    let parents: std.BTreeSet<Vec<JsonString>> = std.BTreeSet.new()
     while at < lines.len() {
         let entry = match match_entry(lines[at], true) {
             .Some(m) => m.clone(),

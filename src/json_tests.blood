@@ -68,7 +68,7 @@ test "eight segments share mutable parents and reject conflicts" {
     assert (try set_path(mut o, path, .Bool(true))).is_ok()
     assert (try set_path(mut o, path, .Null)).is_err()
     assert (try set_path(mut o, path[..0], .Null)).is_err()
-    let prefixes: Vec<Vec<JsonString>> = []
+    let prefixes: std.BTreeSet<Vec<JsonString>> = std.BTreeSet.new()
     assert (try set_entry_path(mut o, path, .Null, mut prefixes)).is_err()
     let p = JsonObject.new()
     assert (try set_entry_path(mut p, path, .Bool(true), mut prefixes)).is_ok()
@@ -205,3 +205,27 @@ test "compact profile validates the root" {
     assert static_rules(options).contains("@dict")
     assert Error.invalid_format("bad").kind == .InvalidFormat
 }
+
+priv fn repeated_paths(count: u64, numeric: bool) fails { Error } {
+    let text = ""
+    for i in 0..count {
+        if i > 0 { text.push("\n") }
+        if numeric { text.push("a$i/b: 1\na$i/c: 1") }
+        else { text.push("a$i/b: pear\na$i/c: plum") }
+    }
+    if numeric {
+        assert (try decode(text)).err() == .Some(Error.syntax("Noncanonical Terset text."))
+        return
+    }
+    let root = decode(text)?
+    assert root is .Object(o) && o.len() == count
+}
+
+@timeout(ms: 60000)
+test "repeated paths 16000" { repeated_paths(16000, false)? }
+@timeout(ms: 60000)
+test "repeated paths 32000" { repeated_paths(32000, false)? }
+@timeout(ms: 60000)
+test "repeated paths numeric 16000" { repeated_paths(16000, true)? }
+@timeout(ms: 60000)
+test "repeated paths numeric 32000" { repeated_paths(32000, true)? }

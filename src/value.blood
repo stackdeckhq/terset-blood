@@ -246,16 +246,16 @@ pub fn JsonObject.normalize_key_order(mut o: JsonObject) {
 
 priv fn set_path(mut target: JsonObject, path: [JsonString], move value: JsonValue) fails { Error } {
     if path.len() == 0 { fail Error.syntax("Empty column path.") }
-    let parents: Vec<Vec<JsonString>> = []
+    let parents: std.BTreeSet<Vec<JsonString>> = std.BTreeSet.new()
     put_path(mut target, path, 0, move value, false, mut parents)?
 }
 
-priv fn set_entry_path(mut target: JsonObject, path: [JsonString], move value: JsonValue, mut parents: Vec<Vec<JsonString>>) fails { Error } {
+priv fn set_entry_path(mut target: JsonObject, path: [JsonString], move value: JsonValue, mut parents: std.BTreeSet<Vec<JsonString>>) fails { Error } {
     if path.len() == 0 { fail Error.syntax("Expected root field.") }
     put_path(mut target, path, 0, move value, true, mut parents)?
 }
 
-priv fn put_path(mut target: JsonObject, path: [JsonString], at: u64, move value: JsonValue, entry: bool, mut parents: Vec<Vec<JsonString>>) fails { Error } {
+priv fn put_path(mut target: JsonObject, path: [JsonString], at: u64, move value: JsonValue, entry: bool, mut parents: std.BTreeSet<Vec<JsonString>>) fails { Error } {
     let key = path[at].clone()
     let pos = find_key(target, key)
     let prefix: Vec<JsonString> = []
@@ -273,7 +273,7 @@ priv fn put_path(mut target: JsonObject, path: [JsonString], at: u64, move value
     let i = pos ?? target.len()
     if pos.is_none() {
         target.push_unique(move key, .Object(JsonObject.new()))
-        if entry { parents.push(move prefix) }
+        if entry { parents.insert(move prefix) }
     } else if entry && !parents.contains(prefix) {
         fail Error.syntax("Duplicate or conflicting entry path.")
     }
