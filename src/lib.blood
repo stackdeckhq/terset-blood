@@ -9,8 +9,16 @@ pub enum EncodeProfile { Compact, Readable }
 @derive(Copy, Eq)
 pub struct EncodeOptions { pub format: FormatVersion = .V1_7 }
 
+pub fn EncodeProfile.format(p: EncodeProfile) -> FormatVersion {
+    match p { .Compact => .V1_7, .Readable => .V1_5 }
+}
+
+pub fn EncodeOptions.with_format(format: FormatVersion) -> EncodeOptions {
+    EncodeOptions { format: format }
+}
+
 pub fn EncodeOptions.with_profile(profile: EncodeProfile) -> EncodeOptions {
-    EncodeOptions { format: match profile { .Compact => .V1_7, .Readable => .V1_5 } }
+    EncodeOptions.with_format(profile.format())
 }
 
 pub struct EncodedWithRules { pub text: str, pub rules: str }

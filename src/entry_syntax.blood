@@ -121,5 +121,5 @@ priv fn read_key(s: str) -> JsonString fails { Error } {
 }
 priv fn set_unique(mut o: JsonObject, move k: JsonString, move v: JsonValue) fails { Error } {
     if o.contains_json_key(k) { fail Error.syntax("Duplicate key.") }
-    o.push_unique(move k, move v)
+    push_unique(mut o, move k, move v)
 }

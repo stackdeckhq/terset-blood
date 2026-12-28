@@ -2,7 +2,7 @@ namespace terset
 
 priv fn copy_object(o: JsonObject) -> JsonObject {
     let result = JsonObject.new()
-    for e in o.entries { result.push_unique(e.key.clone(), e.value.deep_clone()) }
+    for e in o.entries { push_unique(mut result, e.key.clone(), e.value.deep_clone()) }
     result
 }
 

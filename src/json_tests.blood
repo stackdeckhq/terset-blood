@@ -27,7 +27,7 @@ test "recursive clone equality and drop at depth 500" {
     let v: JsonValue = .Null
     for i in 0u64..500 {
         let o = JsonObject.new()
-        o.push_unique(JsonString.from_str("a"), move v)
+        o.insert(JsonString.from_str("a"), move v)
         v = .Object(move o)
     }
     let copy = v.deep_clone()
@@ -54,10 +54,10 @@ test "ordered keys and indexed replacements" {
     for i in 0u64..80 { assert a.contains_json_key(JsonString.from_str("k$i")) }
     let x = JsonObject.new()
     let y = JsonObject.new()
-    x.push_unique(JsonString.from_str("x"), .Null)
-    x.push_unique(JsonString.from_str("y"), .Null)
-    y.push_unique(JsonString.from_str("y"), .Null)
-    y.push_unique(JsonString.from_str("x"), .Null)
+    x.insert(JsonString.from_str("x"), .Null)
+    x.insert(JsonString.from_str("y"), .Null)
+    y.insert(JsonString.from_str("y"), .Null)
+    y.insert(JsonString.from_str("x"), .Null)
     assert x != y
 }
 
@@ -194,6 +194,9 @@ test "value constructors and borrowed accessors" {
 
 test "compact profile validates the root" {
     let options = EncodeOptions.with_profile(.Compact)
+    assert EncodeProfile.Compact.format() == .V1_7
+    assert EncodeProfile.Readable.format() == .V1_5
+    assert EncodeOptions.with_format(.V1_6).format == .V1_6
     assert options.format == .V1_7 && EncodeOptions.with_profile(.Readable).format == .V1_5
     assert RULES.starts_with("Tables use")
     let expected = Error.invalid_input("Expected root object or array.")

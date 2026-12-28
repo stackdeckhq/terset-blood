@@ -121,7 +121,7 @@ pub fn JsonObject.new() -> JsonObject { JsonObject { entries: [], index: std.BTr
 pub fn JsonObject.len(o: JsonObject) -> u64 { o.entries.len() }
 
 /// Caller guarantees this key is absent.
-pub fn JsonObject.push_unique(mut o: JsonObject, move key: JsonString, move value: JsonValue) {
+priv fn push_unique(mut o: JsonObject, move key: JsonString, move value: JsonValue) {
     let n = o.len()
     if n == 15 {
         for i in 0..n { o.index.insert(o.entries[i].key.clone(), i) }
@@ -159,7 +159,7 @@ pub fn JsonValue.deep_clone(v: JsonValue) -> JsonValue {
     match v {
         .Object(o) => {
             let result = JsonObject.new()
-            for entry in o.entries { result.push_unique(entry.key.clone(), entry.value.deep_clone()) }
+            for entry in o.entries { push_unique(mut result, entry.key.clone(), entry.value.deep_clone()) }
             .Object(move result)
         },
         .Array(items) => {
@@ -186,7 +186,7 @@ pub fn JsonObject.insert(mut o: JsonObject, move key: JsonString, move value: Js
     if find_key(o, key) is .Some(i) {
         return .Some(std.mem.replace(mut o.entries[i].value, move value))
     }
-    o.push_unique(move key, move value)
+    push_unique(mut o, move key, move value)
     .None
 }
 
@@ -239,7 +239,7 @@ pub fn JsonObject.normalize_key_order(mut o: JsonObject) {
     let result = JsonObject.new()
     for i in o.ordered_entries_indices() {
         let value = std.mem.replace(mut o.entries[i].value, .Null)
-        result.push_unique(o.entries[i].key.clone(), move value)
+        push_unique(mut result, o.entries[i].key.clone(), move value)
     }
     o = move result
 }
@@ -267,12 +267,12 @@ priv fn put_path(mut target: JsonObject, path: [JsonString], at: u64, move value
             if entry && (at > 0 || parents.contains(prefix)) { fail Error.syntax("Duplicate or conflicting entry path.") }
             fail Error.syntax("Duplicate key.")
         }
-        target.push_unique(move key, move value)
+        push_unique(mut target, move key, move value)
         return
     }
     let i = pos ?? target.len()
     if pos.is_none() {
-        target.push_unique(move key, .Object(JsonObject.new()))
+        push_unique(mut target, move key, .Object(JsonObject.new()))
         if entry { parents.insert(move prefix) }
     } else if entry && !parents.contains(prefix) {
         fail Error.syntax("Duplicate or conflicting entry path.")
