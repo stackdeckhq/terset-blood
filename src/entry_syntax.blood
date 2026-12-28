@@ -1,0 +1,125 @@
+namespace terset
+
+priv const MAX_JSON_DEPTH: u64 = 500
+priv const MAX_ENTRY_SEGMENTS: u64 = 8
+priv const MAX_HEADER_SEGMENTS: u64 = 8
+priv const MAX_CHILD_DEPTH: u64 = 3
+priv const NAMED_MARKER: str = "name=value"
+priv const CHILD_TAG: str = "\t "
+
+priv fn key_start(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '$'
+}
+priv fn decimal(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn key_continue(c: u8) -> bool { key_start(c) || decimal(c) || c == '-' || c == '.' }
+priv fn is_simple_key(s: str) -> bool {
+    if !key_start(peek(s, 0)) { return false }
+    for i in 1..s.len() { if !key_continue(s.byte(i)) { return false } }
+    true
+}
+priv fn is_simple_segment(s: str) -> bool { is_simple_key(s) && !s.contains(".") }
+
+priv fn is_edge_whitespace(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 160 || c == 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 ||
+    c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+priv fn is_trouble_char(c: u32) -> bool {
+    c <= 31 || c == 127 || c == 133 || c == 0x2028 || c == 0x2029
+}
+priv fn safe_id(s: str) -> bool {
+    let first = true
+    let edge = false
+    for c in s.chars() {
+        if is_trouble_char(c) || (first && is_edge_whitespace(c)) { return false }
+        first = false
+        edge = is_edge_whitespace(c)
+    }
+    !first && !edge
+}
+priv fn digits(s: str, mut i: u64) -> bool {
+    let start = i
+    while decimal(peek(s, i)) { i += 1 }
+    i > start
+}
+priv fn is_number_like(s: str) -> bool {
+    let i: u64 = 0
+    if !take_byte(s, mut i, '+') { take_byte(s, mut i, '-') }
+    let whole = digits(s, mut i)
+    if take_byte(s, mut i, '.') {
+        if !digits(s, mut i) && !whole { return false }
+    } else if !whole { return false }
+    if take_byte(s, mut i, 'e') || take_byte(s, mut i, 'E') {
+        if !take_byte(s, mut i, '+') { take_byte(s, mut i, '-') }
+        if !digits(s, mut i) { return false }
+    }
+    i == s.len()
+}
+priv fn is_reserved_word(s: str) -> bool {
+    match s {
+        "true" | "false" | "null" | "undefined" | "NaN" | "Infinity" | "-Infinity" => true,
+        _ => false,
+    }
+}
+priv fn is_bare(s: str) -> bool {
+    safe_id(s) && !s.starts_with("\"") && !s.starts_with("{") && !s.starts_with("[") &&
+    !is_number_like(s) && !is_reserved_word(s)
+}
+
+priv fn quoted_end(s: str, start: u64) -> Option<u64> {
+    if peek(s, start) != '"' { return .None }
+    let i = start + 1
+    while i < s.len() {
+        if s.byte(i) == '"' { return .Some(i + 1) }
+        if s.byte(i) == '\\' {
+            i += 1
+            if i >= s.len() || s.byte(i) == '\n' || s.byte(i) == '\r' ||
+                (peek(s, i) == 0xe2 && peek(s, i + 1) == 0x80 &&
+                    (peek(s, i + 2) == 0xa8 || peek(s, i + 2) == 0xa9)) { return .None }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv struct EntryMatch { keys: Vec<str>, count: str, keyed: bool, rest: str }
+priv fn match_entry(s: str, paths: bool) -> Option<EntryMatch> {
+    let keys: Vec<str> = []
+    let i: u64 = 0
+    while keys.len() < MAX_ENTRY_SEGMENTS {
+        let start = i
+        if peek(s, i) == '"' {
+            if quoted_end(s, i) is .Some(end) { i = end } else { return .None }
+        } else {
+            if !key_start(peek(s, i)) { return .None }
+            while key_continue(peek(s, i)) { i += 1 }
+        }
+        keys.push(s[start..i].clone())
+        if paths && take_byte(s, mut i, '/') { continue }
+        let keyed = peek(s, i) == '{'
+        let count = ""
+        if keyed || peek(s, i) == '[' {
+            i += 1
+            let at = i
+            if !digits(s, mut i) { return .None }
+            count = s[at..i].clone()
+            if !take_byte(s, mut i, if keyed { '}' } else { ']' }) { return .None }
+        }
+        if !take_byte(s, mut i, ':') { return .None }
+        return .Some(EntryMatch { keys: move keys, count: move count, keyed: keyed, rest: s[i..].clone() })
+    }
+    .None
+}
+priv fn is_entry_lookalike(s: str) -> bool { match_entry(s, false).is_some() }
+priv fn key_text(k: JsonString) -> str {
+    if k.as_str() is .Some(s) && is_simple_key(s) { return s }
+    stringify_json_string(k)
+}
+priv fn read_key(s: str) -> JsonString fails { Error } {
+    if is_simple_key(s) { return JsonString.from_str(s) }
+    parse_json_string_literal(s, false)?
+}
+priv fn set_unique(mut o: JsonObject, move k: JsonString, move v: JsonValue) fails { Error } {
+    if o.contains_json_key(k) { fail Error.syntax("Duplicate key.") }
+    o.push_unique(move k, move v)
+}

@@ -192,7 +192,7 @@ test "value constructors and borrowed accessors" {
     assert obj.as_object() is .Some(o) && o.is_empty()
 }
 
-test "codec surface reports unimplemented operations" {
+test "compact format remains unavailable" {
     let options = EncodeOptions.with_profile(.Compact)
     assert options.format == .V1_7 && EncodeOptions.with_profile(.Readable).format == .V1_5
     assert RULES.starts_with("Tables use")
@@ -200,8 +200,8 @@ test "codec surface reports unimplemented operations" {
     assert (try encode(.Null)).err() == .Some(expected.clone())
     assert (try encode_with(.Null, options)).err() == .Some(expected.clone())
     assert (try encode_with_rules(.Null, options)).err() == .Some(expected.clone())
-    assert (try decode("")).err() == .Some(expected.clone())
-    assert (try rules_for("")).err() == .Some(expected.clone())
+    assert (try decode("")).is_err()
+    assert (try rules_for("")).is_err()
     assert (try static_rules(options)).err() == .Some(move expected)
     assert Error.invalid_format("bad").kind == .InvalidFormat
 }

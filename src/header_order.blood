@@ -1,0 +1,66 @@
+namespace terset
+
+// Heap priorities are the ordinal of each key's first occurrence.
+priv fn enqueue(mut heap: Vec<u64>, x: u64) {
+    let i = heap.len()
+    heap.push(x)
+    while i > 0 {
+        let p = (i - 1) / 2
+        if heap[p] <= x { break }
+        heap[i] = heap[p]
+        i = p
+    }
+    heap[i] = x
+}
+priv fn dequeue(mut heap: Vec<u64>) -> u64 {
+    let first = heap[0]
+    let x = heap.pop() ?? first
+    let i: u64 = 0
+    while i < heap.len() / 2 {
+        let j = i * 2 + 1
+        if j + 1 < heap.len() && heap[j + 1] < heap[j] { j += 1 }
+        if heap[j] >= x { break }
+        heap[i] = heap[j]
+        i = j
+    }
+    if !heap.is_empty() { heap[i] = x }
+    first
+}
+
+priv fn header_order(rows: [JsonObject]) -> Vec<JsonString> {
+    let keys: Vec<JsonString> = []
+    let index: std.BTreeMap<JsonString, u64> = std.BTreeMap.new()
+    let waiting: Vec<u64> = []
+    let edges: Vec<Vec<u64>> = []
+    for row in rows {
+        let prior: Option<u64> = .None
+        for slot in row.ordered_entries_indices() {
+            let k = row.entries[slot].key
+            let i = keys.len()
+            if index.get_cloned(k) is .Some(pos) { i = pos }
+            else {
+                index.insert(k.clone(), i)
+                keys.push(k.clone())
+                waiting.push(0)
+                edges.push([])
+            }
+            if prior is .Some(p) {
+                edges[p].push(i)
+                waiting[i] += 1
+            }
+            prior = .Some(i)
+        }
+    }
+    let ready: Vec<u64> = []
+    for i in 0..keys.len() { if waiting[i] == 0 { enqueue(mut ready, i) } }
+    let order: Vec<JsonString> = []
+    while !ready.is_empty() {
+        let i = dequeue(mut ready)
+        order.push(keys[i].clone())
+        for next in edges[i] {
+            waiting[next] -= 1
+            if waiting[next] == 0 { enqueue(mut ready, next) }
+        }
+    }
+    if order.len() == keys.len() { order } else { [] }
+}

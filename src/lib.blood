@@ -15,15 +15,57 @@ pub fn EncodeOptions.with_profile(profile: EncodeProfile) -> EncodeOptions {
 
 pub struct EncodedWithRules { pub text: str, pub rules: str }
 
-pub const RULES: str = "Tables use tab-separated headers and rows. Empty cells mean absent. After the header columns, a row lists its other fields as name=value. A field a row does not list is absent. A row with fewer cells than the header lists all its fields as name=value. JSON quotes distinguish numeric, boolean or null text from scalars. Nested cells use JSON. A leading bare id header marks string IDs. name{N} has N entries; the @key column holds each entry's key and is not a field. Header a.b is field b in object a. Key a/b is field b in object a. A cell written as name=value under its own column belongs to that column."
 
 pub fn encode(value: JsonValue) -> str fails { Error } { encode_with(value, EncodeOptions {})? }
+
+pub fn FormatVersion.as_str(v: FormatVersion) -> str {
+    match v {
+        .V1_0 => "1.0", .V1_1 => "1.1", .V1_2 => "1.2", .V1_3 => "1.3",
+        .V1_4 => "1.4", .V1_5 => "1.5", .V1_6 => "1.6", .V1_7 => "1.7",
+    }
+}
+pub fn FormatVersion.parse(s: str) -> FormatVersion fails { Error } {
+    match s {
+        "1.0" => .V1_0, "1.1" => .V1_1, "1.2" => .V1_2, "1.3" => .V1_3,
+        "1.4" => .V1_4, "1.5" => .V1_5, "1.6" => .V1_6, "1.7" => .V1_7,
+        _ => fail Error.invalid_format("Unknown format."),
+    }
+}
+pub fn EncodeProfile.as_str(p: EncodeProfile) -> str {
+    match p { .Compact => "compact", .Readable => "readable" }
+}
+pub fn EncodeProfile.parse(s: str) -> EncodeProfile fails { Error } {
+    match s {
+        "compact" => .Compact, "readable" => .Readable,
+        _ => fail Error.invalid_format("Unknown profile."),
+    }
+}
+
 pub fn encode_with(value: JsonValue, options: EncodeOptions) -> str fails { Error } {
-    fail Error.syntax("not yet implemented")
+    if options.format == .V1_6 || options.format == .V1_7 { fail Error.syntax("not yet implemented") }
+    validate_value(value, 0, false)?
+    if !(value is .Array(_) || value is .Object(_)) { fail Error.invalid_input("Expected root object or array.") }
+    write_format(value, options.format)
 }
 pub fn encode_with_rules(value: JsonValue, options: EncodeOptions) -> EncodedWithRules fails { Error } {
-    fail Error.syntax("not yet implemented")
+    let text = encode_with(value, options)?
+    let features = RuleFeatures {}
+    read_body(text, mut features)?
+    EncodedWithRules { text: move text, rules: fitted_rules(features) }
 }
-pub fn decode(text: str) -> JsonValue fails { Error } { fail Error.syntax("not yet implemented") }
-pub fn rules_for(text: str) -> str fails { Error } { fail Error.syntax("not yet implemented") }
-pub fn static_rules(options: EncodeOptions) -> str fails { Error } { fail Error.syntax("not yet implemented") }
+pub fn decode(text: str) -> JsonValue fails { Error } {
+    let features = RuleFeatures {}
+    canonical(text, mut features)?
+}
+pub fn rules_for(text: str) -> str fails { Error } {
+    let features = RuleFeatures {}
+    canonical(text, mut features)?
+    fitted_rules(features)
+}
+pub fn static_rules(options: EncodeOptions) -> str fails { Error } {
+    match options.format {
+        .V1_7 | .V1_6 => fail Error.syntax("not yet implemented"),
+        .V1_5 => fitted_rules(RuleFeatures { bits: (1 << 13) - 1 }),
+        _ => RULES,
+    }
+}

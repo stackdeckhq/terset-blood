@@ -1,0 +1,265 @@
+namespace terset
+
+priv fn copy_object(o: JsonObject) -> JsonObject {
+    let result = JsonObject.new()
+    for e in o.entries { result.push_unique(e.key.clone(), e.value.deep_clone()) }
+    result
+}
+
+priv fn list_rows(v: JsonValue) -> Vec<JsonObject> {
+    let rows: Vec<JsonObject> = []
+    if v is .Array(items) {
+        for item in items {
+            if item is .Object(o) { rows.push(copy_object(o)) } else { return [] }
+        }
+    }
+    rows
+}
+priv fn keyed_rows(o: JsonObject, mut keys: Vec<str>) -> Vec<JsonObject> {
+    let rows: Vec<JsonObject> = []
+    for i in o.ordered_entries_indices() {
+        let e = o.entries[i]
+        if e.key.as_str() is .Some(k) && safe_id(k) && !is_entry_lookalike(k) && e.value is .Object(row) {
+            keys.push(k.clone())
+            rows.push(copy_object(row))
+        } else { return [] }
+    }
+    rows
+}
+
+priv fn entry_form(name: str, v: JsonValue, format: FormatVersion) -> Measured {
+    let cell = encode_cell(v)
+    if v is .Array(a) && a.len() >= 2 {
+        let rows = list_rows(v)
+        if encode_table(rows, [], format, cell.len()) is .Some(body) {
+            let prefix = "$name[${a.len()}]:\n"
+            return Measured { bytes: prefix.len() + body.bytes, text: "$prefix${body.text}" }
+        }
+    }
+    let fallback = "$name: $cell"
+    if v is .Object(o) && o.len() >= 2 {
+        let keys: Vec<str> = []
+        let rows = keyed_rows(o, mut keys)
+        let prefix = "$name{${keys.len()}}:\n"
+        if prefix.len() < fallback.len() && encode_table(rows, keys, format, fallback.len() - prefix.len()) is .Some(body) {
+            return Measured { bytes: prefix.len() + body.bytes, text: "$prefix${body.text}" }
+        }
+    }
+    Measured { bytes: fallback.len(), text: move fallback }
+}
+
+priv fn plan_entry(name: str, v: JsonValue, depth: u64, format: FormatVersion, base: Measured) -> Measured {
+    if depth < MAX_ENTRY_SEGMENTS && v is .Object(o) && !o.is_empty() {
+        let path = ""
+        let bytes: u64 = 0
+        for i in o.ordered_entries_indices() {
+            let entry = o.entries[i]
+            let child = "$name/${key_text(entry.key)}"
+            let form = entry_form(child, entry.value, format)
+            if !path.is_empty() {
+                path.push("\n")
+                bytes += 1
+            }
+            let nested = plan_entry(child, entry.value, depth + 1, format, form)
+            bytes += nested.bytes
+            path.push(nested.text)
+            if bytes >= base.bytes { return base.clone() }
+        }
+        return Measured { bytes: bytes, text: move path }
+    }
+    base.clone()
+}
+
+priv fn legacy(v: JsonValue, format: FormatVersion) -> str {
+    if v is .Object(o) {
+        if o.is_empty() { return "{}" }
+        let base: Vec<str> = []
+        let paths: Vec<str> = []
+        let savings: i64 = 0
+        for i in o.ordered_entries_indices() {
+            let entry = o.entries[i]
+            let name = key_text(entry.key)
+            let text = entry_form(name, entry.value, format)
+            if format != .V1_0 && format != .V1_1 {
+                let best = plan_entry(name, entry.value, 1, format, text)
+                savings = savings.checked_add(text.bytes.to_i64() - best.bytes.to_i64()) ?? std.i64.MAX
+                paths.push(best.text.clone())
+            }
+            base.push(text.text.clone())
+        }
+        if savings >= 256 { return std.text.join(paths, "\n") }
+        return std.text.join(base, "\n")
+    }
+    let json = stringify_json(v)
+    if v is .Array(a) && a.len() >= 2 {
+        let rows = list_rows(v)
+        if encode_table(rows, [], format, json.len()) is .Some(body) { return "[${a.len()}]\n${body.text}" }
+    }
+    json
+}
+
+priv fn write_format(v: JsonValue, format: FormatVersion) -> str {
+    if format == .V1_5 {
+        let base = legacy(v, .V1_4)
+        if base.len() >= 256 {
+            let candidate = child_candidate(v, base)
+            if base.len().to_i64() - candidate.len().to_i64() >= 256 { return candidate }
+        }
+        return base
+    }
+    legacy(v, format)
+}
+
+priv struct Header { path: Vec<JsonString>, prefix: str }
+priv fn read_header(s: str) -> Header fails { Error } {
+    let path: Vec<JsonString> = []
+    if s.starts_with("\"") { path.push(read_key(s)?) }
+    else {
+        for seg in s.split(".") {
+            if !is_simple_segment(seg) || path.len() >= MAX_HEADER_SEGMENTS { fail Error.syntax("Invalid header path.") }
+            path.push(JsonString.from_str(seg))
+        }
+    }
+    if path.is_empty() { fail Error.syntax("Empty header.") }
+    Header { path: move path, prefix: "$s=" }
+}
+
+priv fn read_table(lines: [str], keyed: bool, depth: u64, mut f: RuleFeatures) -> JsonValue fails { Error } {
+    if lines.len() < 2 { fail Error.syntax("Missing rows.") }
+    let fields = lines[0].split("\t")
+    let start: u64 = 0
+    if keyed {
+        if fields.is_empty() || fields[0] != "@key" { fail Error.syntax("Missing @key.") }
+        start = 1
+        add_rule(mut f, RULE_KEYED)
+    }
+    let width = fields.len()
+    let named = width > start && fields[width - 1] == NAMED_MARKER
+    if named {
+        width -= 1
+        add_rule(mut f, RULE_NAMED)
+    }
+    if width == start && !named { fail Error.syntax("Missing header.") }
+    add_rule(mut f, RULE_TABLE)
+    let ids = !keyed && width > 0 && fields[0] == "id"
+    if ids { add_rule(mut f, RULE_ID) }
+    let headers: Vec<Header> = []
+    // The object index forms a sorted trie. Null leaves cannot be extended.
+    let trie = JsonObject.new()
+    for j in start..width {
+        let h = read_header(fields[j])?
+        if h.path.len() > 1 { add_rule(mut f, RULE_NESTED) }
+        set_path(mut trie, h.path, .Null)?
+        headers.push(move h)
+    }
+    let broken = false
+    if named && !keyed && width > 1 {
+        for i in 1..lines.len() {
+            if lines[i].split("\t").len() < width {
+                broken = true
+                add_rule(mut f, RULE_EMPTY | RULE_BREAK_ROW)
+                break
+            }
+        }
+    }
+    let array: Vec<JsonValue> = []
+    let object = JsonObject.new()
+    for i in 1..lines.len() {
+        let cells = lines[i].split("\t")
+        if width == 0 && lines[i] == "" { cells.clear() }
+        let row = JsonObject.new()
+        if broken && cells.len() < width { read_named_fields(cells, 0, mut row, depth, mut f)? }
+        else {
+            if cells.len() < width || (!named && cells.len() != width) { fail Error.syntax("Wrong cell count.") }
+            for j in start..width {
+                let h = headers[j - start]
+                let raw = cells[j].clone()
+                if raw == "" {
+                    if ids && j == 0 { fail Error.syntax("Missing id.") }
+                    add_rule(mut f, RULE_EMPTY)
+                    continue
+                }
+                if broken && raw.starts_with(h.prefix) {
+                    if j == 0 { fail Error.syntax("Unexpected first label.") }
+                    raw = raw[h.prefix.len()..].clone()
+                    add_rule(mut f, RULE_LABELED_CELL)
+                }
+                if ids && j == 0 { set_path(mut row, h.path, JsonValue.from_str(raw))? }
+                else {
+                    note_cell(raw, mut f)
+                    set_path(mut row, h.path, read_cell(raw, depth + h.path.len(), mut f)?)?
+                }
+            }
+            read_named_fields(cells, width, mut row, depth, mut f)?
+        }
+        if keyed {
+            if !safe_id(cells[0]) || is_entry_lookalike(cells[0]) { fail Error.syntax("Invalid entry key.") }
+            set_unique(mut object, JsonString.from_str(cells[0]), .Object(move row))?
+        } else { array.push(.Object(move row)) }
+    }
+    if keyed { .Object(move object) } else { .Array(move array) }
+}
+
+priv fn read_block(lines: [str], mut at: u64, count: str, keyed: bool, depth: u64, mut f: RuleFeatures) -> JsonValue fails { Error } {
+    let n = std.num.parse_u64(count) ?? 0
+    if n < 2 || n > 9007199254740991 || at >= lines.len() || n >= lines.len() - at {
+        fail Error.syntax("Invalid table count.")
+    }
+    if has_children(lines[at]) { return read_child_table(lines, mut at, n, keyed, depth, mut f)? }
+    let start = at
+    at += n + 1
+    read_table(lines[start..at], keyed, depth, mut f)?
+}
+
+priv fn read_body(text: str, mut f: RuleFeatures) -> JsonValue fails { Error } {
+    if text.starts_with("@log") { fail Error.syntax("Log documents are unsupported.") }
+    if text == "{}" { return .Object(JsonObject.new()) }
+    if text == "" { fail Error.syntax("Empty document.") }
+    let lines = text.split("\n")
+    let at: u64 = 0
+    if text.starts_with("[") {
+        if lines.len() > 1 && lines[0].ends_with("]") {
+            let count = lines[0][1..lines[0].len() - 1].clone()
+            at = 1
+            let value = read_block(lines, mut at, count, false, 1, mut f)?
+            if at != lines.len() { fail Error.syntax("Unexpected rows.") }
+            return value
+        }
+        return read_cell(text, 0, mut f)?
+    }
+    let root = JsonObject.new()
+    let parents: Vec<Vec<JsonString>> = []
+    while at < lines.len() {
+        let entry = match match_entry(lines[at], true) {
+            .Some(m) => m.clone(),
+            .None => fail Error.syntax("Expected root field."),
+        }
+        at += 1
+        let path: Vec<JsonString> = []
+        for key in entry.keys { path.push(read_key(key)?) }
+        if path.len() > 1 { add_rule(mut f, RULE_PATH) }
+        let value: JsonValue = .Null
+        if entry.count != "" {
+            if entry.rest != "" { fail Error.syntax("Unexpected table data.") }
+            value = read_block(lines, mut at, entry.count, entry.keyed, path.len() + 1, mut f)?
+        } else {
+            if !entry.rest.starts_with(" ") { fail Error.syntax("Expected a space.") }
+            value = read_cell(entry.rest[1..].clone(), path.len(), mut f)?
+        }
+        set_entry_path(mut root, path, move value, mut parents)?
+    }
+    .Object(move root)
+}
+
+priv fn canonical(text: str, mut f: RuleFeatures) -> JsonValue fails { Error } {
+    let v = read_body(text, mut f)?
+    if has_rule(f, RULE_CHILD) {
+        if write_format(v, .V1_5) == text { return v }
+    } else {
+        if legacy(v, .V1_4) == text || legacy(v, .V1_3) == text { return v }
+        if has_rule(f, RULE_PATH) {
+            if legacy(v, .V1_2) == text { return v }
+        } else if legacy(v, .V1_1) == text || legacy(v, .V1_0) == text { return v }
+    }
+    fail Error.syntax("Noncanonical Terset text.")
+}

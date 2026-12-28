@@ -1,0 +1,215 @@
+namespace terset
+
+priv fn fixture(path: str) -> JsonValue needs { std.sys.Env, std.sys.Fs, std.r#test.Asserts } fails { Error } {
+    let root = std.os.env("TERSET_CONFORMANCE_DIR") ?? "../terset/conformance"
+    let file = "$root/$path.json"
+    let data = std.sys.Fs.read_text(file) catch {
+        _ => {
+            std.r#test.fail_msg("Cannot read $file")
+            fail Error.syntax("Missing conformance fixture.")
+        },
+    }
+    parse_json(data)?
+}
+
+priv fn field(v: JsonValue, name: str) -> JsonValue fails { Error } {
+    if v is .Object(o) && o.get_view(name) is .Some(x) { return x.deep_clone() }
+    fail Error.syntax("Missing $name")
+}
+
+priv fn string_field(v: JsonValue, name: str) -> str fails { Error } {
+    if field(v, name)? is .String(s) && s.as_str() is .Some(t) { return t }
+    fail Error.syntax("Invalid $name")
+}
+
+priv struct Example { input: JsonValue, expected: str }
+
+priv fn example(c: JsonValue) -> Example fails { Error } {
+    if c is .Object(o) && o.get_view("recipe") is .Some(r) {
+        let root = JsonObject.new()
+        let expected = ""
+        match string_field(r, "kind")? {
+            "depth" => {
+                assert field(r, "depth")? == JsonValue.Number(499.0)
+                let v = field(r, "leaf")?
+                expected.push("nested: ")
+                for i in 0u64..499 { expected.push("{\"next\":") }
+                expected.push(stringify_json(v))
+                for i in 0u64..499 {
+                    let wrapper = JsonObject.new()
+                    wrapper.push_unique(JsonString.from_str("next"), move v)
+                    v = .Object(move wrapper)
+                    expected.push("}")
+                }
+                root.push_unique(JsonString.from_str("nested"), move v)
+            },
+            "repeat-text" => {
+                assert field(r, "count")? == JsonValue.Number(50000.0)
+                let unit = string_field(r, "text")?
+                let s = ""
+                for i in 0u64..50000 { s.push(unit) }
+                let row = JsonObject.new()
+                row.push_unique(JsonString.from_str("id"), JsonValue.from_str("1"))
+                row.push_unique(JsonString.from_str("name"), JsonValue.from_str(s))
+                row.push_unique(JsonString.from_str("summary"), JsonValue.from_str(s))
+                let items = JsonValue.array([.Object(move row)])
+                expected = "items: ${stringify_json(items)}\ntext: $s"
+                root.push_unique(JsonString.from_str("items"), move items)
+                root.push_unique(JsonString.from_str("text"), JsonValue.from_str(s))
+            },
+            "rows" => {
+                assert field(r, "count")? == JsonValue.Number(5000.0)
+                let prefix = string_field(r, "prefix")?
+                let suffix = string_field(r, "suffix")?
+                expected = "items[5000]:\nid\tname"
+                let rows: Vec<JsonValue> = []
+                for i in 0u64..5000 {
+                    let id = "${i + 1}"
+                    let name = "$prefix${i}$suffix"
+                    let row = JsonObject.new()
+                    row.push_unique(JsonString.from_str("id"), JsonValue.from_str(id))
+                    row.push_unique(JsonString.from_str("name"), JsonValue.from_str(name))
+                    rows.push(.Object(move row))
+                    expected.push("\n$id\t$name")
+                }
+                root.push_unique(JsonString.from_str("items"), .Array(move rows))
+            },
+            _ => fail Error.syntax("Unknown recipe"),
+        }
+        return Example { input: .Object(move root), expected: move expected }
+    }
+    Example { input: field(c, "input")?, expected: string_field(c, "encoded")? }
+}
+
+priv fn positive(v: JsonValue, expected: str, format: FormatVersion, name: str) needs { std.r#test.Asserts } fails { Error } {
+    let opts = EncodeOptions { format: format }
+    let text = encode_with(v, opts)?
+    std.r#test.assert_eq(name, text, expected)
+    let decoded = decode(text)?
+    std.r#test.assert_eq(name, decoded, v)
+    assert encode_with(decoded, opts)? == expected
+    let rules = rules_for(text)?
+    let both = encode_with_rules(v, opts)?
+    assert both.text == text && both.rules == rules
+    if format == .V1_5 { assert encode_with(v, EncodeOptions.with_profile(.Readable))? == text }
+}
+
+priv fn rejected(s: str) {
+    assert (try decode(s)).is_err()
+    assert (try rules_for(s)).is_err()
+}
+
+priv fn suite(dir: str, format: FormatVersion, count: u64, bad: u64, previous: str, old: FormatVersion) needs { std.sys.Env, std.sys.Fs, std.r#test.Asserts } fails { Error } {
+    let cases = fixture("${dir}cases")?
+    if cases is .Array(items) {
+        assert items.len() == count
+        let comparisons: u64 = 0
+        let recipes: u64 = 0
+        for c in items {
+            if c is .Object(obj) && obj.contains_key("recipe") { recipes += 1 }
+            let pair = example(c)?
+            let name = string_field(c, "name")?
+            positive(pair.input, pair.expected, format, name)?
+            if previous != "" && c is .Object(o) && o.contains_key(previous) {
+                comparisons += 1
+                positive(pair.input, string_field(c, previous)?, old, name)?
+            }
+        }
+        let expected: u64 = match format { .V1_3 | .V1_5 => 1, .V1_4 => 18, _ => 0 }
+        assert comparisons == expected
+        assert recipes == (if format == .V1_0 { 3u64 } else { 0u64 })
+    } else { fail Error.syntax("Expected cases") }
+    let invalid = fixture("${dir}rejections")?
+    if invalid is .Array(items) {
+        assert items.len() == bad
+        for c in items {
+            if c.as_str() is .Some(s) { rejected(s) } else { rejected(string_field(c, "text")?) }
+        }
+    } else { fail Error.syntax("Expected rejections") }
+    if dir == "" {
+        let errors = fixture("rejection-errors")?
+        if errors is .Array(items) {
+            assert items.len() == 19
+            for c in items { rejected(string_field(c, "text")?) }
+        } else { fail Error.syntax("Expected errors") }
+    }
+}
+
+@timeout(ms: 600000)
+test "conformance_1_0" { provide { std.sys.Host } { suite("", .V1_0, 238, 29, "", .V1_0)? } }
+test "conformance_1_1" { provide { std.sys.Host } { suite("1.1/", .V1_1, 13, 19, "", .V1_0)? } }
+test "conformance_1_2" { provide { std.sys.Host } { suite("1.2/", .V1_2, 7, 33, "", .V1_1)? } }
+test "conformance_1_3" { provide { std.sys.Host } { suite("1.3/", .V1_3, 8, 4, "encoded12", .V1_2)? } }
+test "conformance_1_4" { provide { std.sys.Host } { suite("1.4/", .V1_4, 24, 16, "encoded13", .V1_3)? } }
+test "conformance_1_5" { provide { std.sys.Host } { suite("1.5/", .V1_5, 15, 18, "encoded14", .V1_4)? } }
+
+test "static rules" {
+    provide { std.sys.Host } {
+        let rules = fixture("static-rules")?
+        let versions: Vec<FormatVersion> = [.V1_0, .V1_1, .V1_2, .V1_3, .V1_4, .V1_5]
+        for i in 0..versions.len() {
+            assert static_rules(EncodeOptions { format: versions[i] })? == string_field(rules, "1.$i")?
+        }
+        assert static_rules(EncodeOptions.with_profile(.Readable))? == string_field(rules, "readable")?
+    }
+}
+
+test "invalid encoder inputs" {
+    let opts = EncodeOptions.with_profile(.Readable)
+    let scalars: Vec<JsonValue> = [.Null, .Bool(false), .Number(1.0), JsonValue.from_str("x")]
+    for v in scalars { assert (try encode_with(v, opts)).err() is .Some(e) && e.kind == .InvalidInput }
+    let nums: Vec<f64> = [-0.0, std.f64.from_bits(0x7ff8000000000000), std.f64.from_bits(0x7ff0000000000000)]
+    for n in nums { assert (try encode_with(JsonValue.array([.Number(n)]), opts)).err() is .Some(e) && e.kind == .InvalidInput }
+    let v = parse_json(nested("[", "]", 500))?
+    assert (try encode_with(JsonValue.array([move v]), opts)).err() == .Some(Error.depth_limit())
+}
+
+test "codec profile and version names" {
+    for i in 0u64..8 {
+        let name = "1.$i"
+        let v = FormatVersion.parse(name)?
+        assert v.as_str() == name
+        if i > 5 {
+            let opts = EncodeOptions { format: v }
+            assert (try encode_with(.Object(JsonObject.new()), opts)).is_err()
+            assert (try static_rules(opts)).is_err()
+        }
+    }
+    let profiles: Vec<EncodeProfile> = [.Compact, .Readable]
+    for p in profiles { assert EncodeProfile.parse(p.as_str())? == p }
+    assert (try FormatVersion.parse("1.8")).err() is .Some(e) && e.kind == .InvalidFormat
+    assert (try EncodeProfile.parse("Readable")).err() is .Some(e) && e.kind == .InvalidFormat
+    assert (try rules_for("@log\nx: 1")).err() == .Some(Error.syntax("Log documents are unsupported."))
+}
+
+test "codec canonical rows and fitted rules" {
+    let v = parse_json(r#"[{"id":"1","name":"one"},{"id":"2","name":"true"}]"#)?
+    let text = "[2]\nid\tname\n1\tone\n2\t\"true\""
+    let expected = "Tables use tab-separated headers and rows. JSON quotes distinguish numeric, boolean or null text from scalars. A leading bare id header marks string IDs."
+    for i in 0u64..6 {
+        let opts = EncodeOptions { format: FormatVersion.parse("1.$i")? }
+        let both = encode_with_rules(v, opts)?
+        assert both.text == text && both.rules == expected
+    }
+    assert decode(text)? == v
+    assert rules_for(text)? == expected
+    rejected("[18446744073709551616]\nx\n1\n2")
+    rejected("x[99999999999999999999999999999]:\na\n1")
+    rejected("[2]\nfoo\tfoo.bar\n1\t2\n3\t4")
+    rejected("\"\\底\": 1")
+    rejected("a/b/c/d/e/f/g/h/i: 1")
+    rejected("[2]\nx[]\n a\n\n 1\n\t")
+}
+
+test "codec shared child round trip" {
+    let key = "source_purchase_order_line_reference_identifier_for_auditing"
+    let json = "[{\"x\":["
+    for i in 1u64..7 {
+        if i > 1 { json.push(",") }
+        json.push("{\"$key\":$i}")
+    }
+    json.push("]},{\"x\":[]}]")
+    let v = parse_json(json)?
+    let text = "[2]\nx[]\n $key\n\n 1\n 2\n 3\n 4\n 5\n 6\n[]"
+    positive(v, text, .V1_5, "shared child")?
+}

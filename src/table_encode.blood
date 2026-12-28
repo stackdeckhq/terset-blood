@@ -1,0 +1,305 @@
+namespace terset
+
+priv struct Slot { row: u64, value: JsonValue }
+priv struct Column { heading: str, slots: Vec<Slot> }
+priv struct Group { columns: Vec<Column>, named_bytes: i64 = 0 }
+priv struct TablePlan {
+    headings: Vec<str>
+    named: bool
+    rows: Vec<str>
+    breaks: Vec<bool>
+    price: Option<u64>
+}
+
+priv fn table_header(p: TablePlan) -> str {
+    let h = std.text.join(p.headings, "\t")
+    if p.named {
+        if h != "" { h.push("\t") }
+        h.push(NAMED_MARKER)
+    }
+    h
+}
+
+priv fn named_key(k: JsonString) -> str {
+    if k.as_str() is .Some(s) && is_simple_segment(s) { return s }
+    stringify_json_string(k)
+}
+
+priv fn uniform_keys(slots: [Slot]) -> Vec<JsonString> {
+    let keys: Vec<JsonString> = []
+    for slot in slots {
+        if slot.value is .Object(o) {
+            let order = o.ordered_entries_indices()
+            if order.is_empty() { return [] }
+            if keys.is_empty() {
+                for i in order {
+                    let key = o.entries[i].key
+                    if !(key.as_str() is .Some(s) && is_simple_segment(s)) { return [] }
+                    keys.push(key.clone())
+                }
+            } else {
+                if order.len() != keys.len() { return [] }
+                for i in 0..order.len() { if o.entries[order[i]].key != keys[i] { return [] } }
+            }
+        } else { return [] }
+    }
+    keys
+}
+
+priv fn flatten(move col: Column, depth: u64, minimum: u64, mut out: Vec<Column>) {
+    if depth < MAX_HEADER_SEGMENTS && col.slots.len() >= minimum && !col.heading.starts_with("\"") {
+        let keys = uniform_keys(col.slots)
+        if !keys.is_empty() {
+            for key in keys {
+                let slots: Vec<Slot> = []
+                for item in col.slots {
+                    if item.value is .Object(o) && o.get_json_view(key) is .Some(v) {
+                        slots.push(Slot { row: item.row, value: v.deep_clone() })
+                    }
+                }
+                let heading = "${col.heading}.${key_text(key)}"
+                flatten(Column { heading: move heading, slots: move slots }, depth + 1, minimum, mut out)
+            }
+            return
+        }
+    }
+    out.push(move col)
+}
+
+priv fn positional_cell(v: JsonValue, id: bool, lone: bool) -> str {
+    if v.as_str() is .Some(s) {
+        if id { return s }
+        if lone && is_entry_lookalike(s) { return stringify_json(v) }
+    }
+    encode_cell(v)
+}
+
+priv fn column_heading(c: Column, typed: bool) -> str {
+    if typed && c.heading == "id" { return "\"id\"" }
+    c.heading.clone()
+}
+priv fn column_cost(c: Column, count: u64, leading: bool, id: bool, lone: bool) -> i64 {
+    let bytes = 1 + column_heading(c, leading && !id).len().to_i64() + count.to_i64()
+    for slot in c.slots { bytes += positional_cell(slot.value, id, lone).len().to_i64() }
+    bytes
+}
+@derive(Copy)
+priv struct Split { at: u64, bytes: i64 }
+
+// Price each sparse field once as named cells and once as positional columns.
+priv fn sparse_split(rows: [JsonObject], groups: [Group], keys: [str], first: u64, ids: bool, lone_ids: bool) -> Split {
+    let keyed = keys.len() > 0
+    let total: i64 = -1
+    if keyed {
+        total = 4
+        for k in keys { total += 1 + k.len().to_i64() }
+    }
+    let empty: i64 = 0
+    if !keyed && first == 0 { for r in rows { if r.is_empty() { empty += 1 } } }
+    let costs: Vec<i64> = []
+    for i in 0..groups.len() {
+        let cost: i64 = 0
+        for j in 0..groups[i].columns.len() {
+            let leading = !keyed && i == 0 && j == 0
+            cost += column_cost(groups[i].columns[j], rows.len(), leading, leading && ids, false)
+        }
+        costs.push(cost)
+        if i < first { total += cost } else { total += groups[i].named_bytes }
+    }
+    let adjustment: i64 = 0
+    if !keyed && groups[0].columns.len() == 1 && first <= 1 {
+        adjustment = column_cost(groups[0].columns[0], rows.len(), true, lone_ids, true) - costs[0]
+    }
+    let legacy: i64 = 0
+    let best = Split { at: first, bytes: std.i64.MAX }
+    for i in first..=groups.len() {
+        let price = total
+        if i < groups.len() { price += 1 + NAMED_MARKER.len().to_i64() }
+        if i == 0 { price += empty } else if i == 1 { price += adjustment }
+        if i == first { legacy = price }
+        if price < best.bytes && (i == first || i == groups.len() || legacy - price >= 256) {
+            best = Split { at: i, bytes: price }
+        }
+        if i < groups.len() { total += costs[i] - groups[i].named_bytes }
+    }
+    best
+}
+
+priv fn collect_columns(rows: [JsonObject], fields: [JsonString], format: FormatVersion, mut first: u64) -> Vec<Group> {
+    let index: std.BTreeMap<JsonString, u64> = std.BTreeMap.new()
+    let raw: Vec<Column> = []
+    for i in 0..fields.len() {
+        index.insert(fields[i].clone(), i)
+        raw.push(Column { heading: named_key(fields[i]), slots: [] })
+    }
+    for i in 0..rows.len() {
+        for entry in rows[i].entries {
+            if index.get_cloned(entry.key) is .Some(j) {
+                raw[j].slots.push(Slot { row: i, value: entry.value.deep_clone() })
+            }
+        }
+    }
+    let sparse = format == .V1_3 || format == .V1_4
+    let groups: Vec<Group> = []
+    for i in 0..raw.len() {
+        let col = std.mem.replace(mut raw[i], Column { heading: "", slots: [] })
+        if format != .V1_0 && col.slots.len() < rows.len() { first = std.num.min(first, i) }
+        if !sparse && i >= first { break }
+        let group = Group { columns: [] }
+        if i >= first {
+            for slot in col.slots {
+                group.named_bytes += 2 + col.heading.len().to_i64() + encode_cell(slot.value).len().to_i64()
+            }
+        }
+        flatten(move col, 1, if sparse { 2 } else { rows.len() }, mut group.columns)
+        groups.push(move group)
+    }
+    groups
+}
+
+priv fn break_rows(rows: [JsonObject], mut cols: Vec<Column>, mut breaks: Vec<bool>) -> bool {
+    let filled = Vec.filled<u64>(rows.len(), 0)
+    let leading = Vec.filled<bool>(rows.len(), false)
+    for slot in cols[0].slots { leading[slot.row] = true }
+    for c in cols { for slot in c.slots { filled[slot.row] += 1 } }
+    let widest: u64 = 0
+    for i in 0..rows.len() {
+        let size = rows[i].len()
+        if !leading[i] && size > 0 && size < cols.len() && filled[i] * 2 < cols.len() {
+            breaks[i] = true
+            widest = std.num.max(widest, size)
+        }
+    }
+    if widest == 0 { return false }
+    let live: Vec<u64> = []
+    for j in 0..cols.len() {
+        for slot in cols[j].slots {
+            if !breaks[slot.row] {
+                live.push(j)
+                break
+            }
+        }
+    }
+    if live.len() > widest {
+        let kept: Vec<Column> = []
+        for j in live { kept.push(std.mem.replace(mut cols[j], Column { heading: "", slots: [] })) }
+        cols = move kept
+    }
+    true
+}
+
+priv fn needs_label(c: Column, breaks: [bool]) -> bool {
+    let numeric = true
+    for slot in c.slots {
+        if breaks[slot.row] { return true }
+        if !(slot.value is .Number(_)) { numeric = false }
+    }
+    numeric
+}
+
+// Column rendering is isolated from order, flattening and split selection.
+priv fn render_columns(cols: [Column], keys: [str], raw_ids: bool, broken: bool, mut plan: TablePlan) {
+    let keyed = keys.len() > 0
+    let lone = !keyed && cols.len() == 1
+    if keyed {
+        plan.headings.push("@key")
+        for i in 0..keys.len() { plan.rows[i] = keys[i].clone() }
+    }
+    for j in 0..cols.len() {
+        let c = cols[j]
+        let heading = column_heading(c, j == 0 && !keyed && !raw_ids)
+        let prefix = "${heading}="
+        let label = broken && j > 0 && needs_label(c, plan.breaks)
+        plan.headings.push(move heading)
+        if keyed || j > 0 {
+            for i in 0..plan.rows.len() { if !plan.breaks[i] { plan.rows[i].push("\t") } }
+        }
+        for slot in c.slots {
+            if plan.breaks[slot.row] { continue }
+            let raw = positional_cell(slot.value, j == 0 && raw_ids, lone)
+            if label { plan.rows[slot.row].push(prefix) }
+            else if broken && raw.starts_with(prefix) && slot.value is .String(_) {
+                raw = stringify_json(slot.value)
+            }
+            plan.rows[slot.row].push(raw)
+        }
+    }
+}
+
+priv fn plan_table(rows: [JsonObject], keys: [str], format: FormatVersion, limit: u64, singleton: bool) -> Option<TablePlan> {
+    if rows.len() < 2 && !singleton { return .None }
+    let fields = header_order(rows)
+    if fields.is_empty() { return .None }
+    let first = fields.len()
+    let groups = collect_columns(rows, fields, format, mut first)
+    let ids = keys.len() == 0 && fields[0] == JsonString.from_str("id") && first > 0
+    let lone_ids = ids
+    if ids {
+        for row in rows {
+            let order = row.ordered_entries_indices()
+            if order.len() > 0 && row.entries[order[0]].key == fields[0] &&
+                row.entries[order[0]].value.as_str() is .Some(s) && safe_id(s) {
+                if is_entry_lookalike(s) { lone_ids = false }
+            } else {
+                ids = false
+                lone_ids = false
+                break
+            }
+        }
+    }
+    let split = first
+    let price: Option<u64> = .None
+    if first < fields.len() && (format == .V1_3 || format == .V1_4) {
+        let best = sparse_split(rows, groups, keys, first, ids, lone_ids)
+        if best.bytes < 0 || best.bytes.to_u64() >= limit { return .None }
+        split = best.at
+        price = .Some(best.bytes.to_u64())
+    }
+    let cols: Vec<Column> = []
+    for i in 0..split {
+        for j in 0..groups[i].columns.len() {
+            cols.push(std.mem.replace(mut groups[i].columns[j], Column { heading: "", slots: [] }))
+        }
+    }
+    if cols.len() > 1 && (rows.len().checked_mul(cols.len() - 1) ?? std.u64.MAX) >= limit { return .None }
+    let breaks = Vec.filled<bool>(rows.len(), false)
+    let broken = format == .V1_4 && keys.len() == 0 && cols.len() >= 4 && first == 0 &&
+        break_rows(rows, mut cols, mut breaks)
+    let plan = TablePlan {
+        headings: [], named: broken || split < fields.len(), rows: Vec.filled<str>(rows.len(), ""),
+        breaks: move breaks, price: if broken { price } else { .None },
+    }
+    render_columns(cols, keys, if cols.len() == 1 { lone_ids } else { ids }, broken, mut plan)
+    if plan.named {
+        let names: std.BTreeMap<JsonString, str> = std.BTreeMap.new()
+        for j in split..fields.len() { names.insert(fields[j].clone(), named_key(fields[j])) }
+        for i in 0..rows.len() {
+            let sep = !plan.breaks[i] && !plan.headings.is_empty()
+            for j in rows[i].ordered_entries_indices() {
+                let entry = rows[i].entries[j]
+                let name = ""
+                if plan.breaks[i] { name = named_key(entry.key) }
+                else if names.get_cloned(entry.key) is .Some(n) { name = n }
+                else { continue }
+                if sep { plan.rows[i].push("\t") }
+                plan.rows[i].push("$name=${encode_cell(entry.value)}")
+                sep = true
+            }
+        }
+    }
+    .Some(move plan)
+}
+
+priv struct Measured { text: str, bytes: u64 }
+priv fn encode_table(rows: [JsonObject], keys: [str], format: FormatVersion, limit: u64) -> Option<Measured> {
+    if plan_table(rows, keys, format, limit, false) is .Some(plan) {
+        let text = table_header(plan)
+        for line in plan.rows {
+            text.push("\n")
+            text.push(line)
+        }
+        let price = plan.price.unwrap_or(text.len())
+        if price < limit { return .Some(Measured { bytes: price, text: move text }) }
+    }
+    .None
+}
