@@ -203,6 +203,9 @@ priv fn parse_template(body: str, mut f: RuleFeatures) -> Template fails { Error
     if !valid_affix(pieces[0]) || !valid_affix(tail[..eq]) { fail Error.syntax("Invalid affix.") }
     Template { pre: pieces[0].clone(), mid: move mid, post: tail[..eq].clone(), blank: move blank }
 }
+priv fn is_nullable_heading(h: str) -> bool {
+    !h.starts_with("\"") && h.contains("?.")
+}
 priv fn modifier_start(s: str) -> u64 {
     if s.starts_with("\"") { return quoted_end(s, 0) ?? s.len() }
     for i in 0..s.len() {
@@ -439,7 +442,7 @@ priv fn consider(mut best: Encoding, base: i64, heading: str, cells: [str], blan
 }
 priv fn choose_column_modifier(c: Column, n: u64, id: bool, lone: bool, profile: CompactProfile) -> Encoding {
     let best = Encoding {}
-    if n < 3 || c.slots.len() < 2 || c.heading.contains("?.") { return best }
+    if n < 3 || c.slots.len() < 2 || is_nullable_heading(c.heading) { return best }
     let all = c.slots.len() == n
     let latest = profile == .V17
     let cells: Vec<str> = []

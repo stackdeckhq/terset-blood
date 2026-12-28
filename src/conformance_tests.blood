@@ -401,3 +401,24 @@ test "compact statistics from later siblings" {
     positive(value, expected, .V1_6, "compact statistics from later siblings")?
     positive(value, expected, .V1_7, "compact statistics from later siblings")?
 }
+
+test "quoted nullable text preserves trailing cells" {
+    let value = parse_json(r#"{"r":[{"c":"x","a?.b":"p"},{"c":"y","a?.b":"q"},{"c":"z"}]}"#)?
+    let expected = "r[3]:\nc\t\"a?.b\"\nx\tp\ny\tq\nz\t"
+    positive(value, expected, .V1_0, "quoted trailing cell")?
+    positive(value, expected, .V1_6, "quoted trailing cell")?
+    positive(value, expected, .V1_7, "quoted trailing cell")?
+}
+
+test "quoted modifiers and child headings" {
+    for key in ["l?.x", "a=b", "a~b", "a@b", "a[]b", "a==b", "a+=b"] {
+        let rows: Vec<str> = []
+        for i in 0u64..6 {
+            rows.push("{\"id\":$i,\"a?.b\":\"constant-value\",\"$key\":[{\"longField\":$i,\"otherField\":${i * i}},{\"longField\":${i + 2},\"otherField\":${i + 8}}]}")
+        }
+        let value = parse_json("{\"r\":[${std.text.join(rows, ",")}]}")?
+        let expected = "r[6]:\nid+=0\t\"a?.b\"==constant-value\t\"$key\"[]\n longField\totherField\n\n 0\t0\n 2\t8\n\n 1\t1\n 3\t9\n\n 2\t4\n 4\t10\n\n 3\t9\n 5\t11\n\n 4\t16\n 6\t12\n\n 5\t25\n 7\t13"
+        positive(value, expected, .V1_6, key)?
+        positive(value, expected, .V1_7, key)?
+    }
+}

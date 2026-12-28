@@ -259,7 +259,7 @@ priv fn render_columns(cols: [Column], keys: [str], ids: bool, lone_ids: bool, b
         let enc = modifiers[j]
         let heading = column_heading(c, j == 0 && !keyed && !raw_ids && enc.suffix == "")
         heading.push(enc.suffix)
-        if enc.suffix != "" || c.heading.contains("?.") {
+        if enc.suffix != "" || is_nullable_heading(c.heading) {
             stats.used = true
             if enc.suffix != "" { stats.saved += plan.rows.len() }
             plan.trim = !plan.named
@@ -327,7 +327,7 @@ priv fn plan_table(rows: [JsonObject], keys: [str], format: FormatVersion, limit
     }
     if stats.profile.is_none() && cols.len() > 1 && (rows.len().checked_mul(cols.len() - 1) ?? std.u64.MAX) >= limit { return .None }
     let breaks = Vec.filled<bool>(rows.len(), false)
-    let nullable = for c in cols { if c.heading.contains("?.") { break true } } else { false }
+    let nullable = for c in cols { if is_nullable_heading(c.heading) { break true } } else { false }
     let broken = !nullable && format == .V1_4 && keys.len() == 0 && cols.len() >= 4 && first == 0 &&
         break_rows(rows, mut cols, mut breaks)
     let plan = TablePlan {

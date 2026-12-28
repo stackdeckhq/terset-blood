@@ -190,7 +190,7 @@ priv fn child_candidate(v: JsonValue, base: str, profile: Option<CompactProfile>
 }
 
 priv fn child_heading(h: str) -> bool {
-    h.ends_with("[]") && modifier_start(h) == (if h.starts_with("\"") { h.len() - 2 } else { h.len() }) && !h.contains("?.")
+    h.ends_with("[]") && modifier_start(h) == (if h.starts_with("\"") { h.len() - 2 } else { h.len() }) && !is_nullable_heading(h)
 }
 priv fn has_children(header: str) -> bool {
     if !header.contains("[]") { return false }
@@ -225,7 +225,7 @@ priv fn child_schema(lines: [str], mut at: u64, level: u64, keyed: bool) -> Chil
             continue
         }
         let child = child_heading(fields[i])
-        if !child && (modifier_start(fields[i]) < fields[i].len() || (!fields[i].starts_with("\"") && fields[i].contains("?."))) {
+        if !child && (modifier_start(fields[i]) < fields[i].len() || is_nullable_heading(fields[i])) {
             modified = true
         }
         if hoisted_heading(fields[i]) { continue }
