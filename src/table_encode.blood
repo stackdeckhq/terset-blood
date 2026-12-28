@@ -51,7 +51,7 @@ priv fn flatten(move col: Column, depth: u64, minimum: u64, compact: bool, mut o
     if depth < MAX_HEADER_SEGMENTS && col.slots.len() >= minimum && !col.heading.starts_with("\"") {
         let keys = uniform_keys(col.slots)
         let nullable = false
-        let sparse = col.sparse
+        let sparse = false
         if compact && keys.is_empty() {
             let objects: Vec<JsonObject> = []
             let eligible = for slot in col.slots {
@@ -86,7 +86,7 @@ priv fn flatten(move col: Column, depth: u64, minimum: u64, compact: bool, mut o
                 }
                 let mark = if marker { "?" } else { "" }
                 let heading = "${col.heading}$mark.${key_text(key)}"
-                flatten(Column { heading: move heading, slots: move slots, sparse: sparse }, depth + 1, minimum, compact && !nullable, mut out)
+                flatten(Column { heading: move heading, slots: move slots, sparse: sparse || col.sparse }, depth + 1, minimum, compact && !nullable, mut out)
             }
             return
         }

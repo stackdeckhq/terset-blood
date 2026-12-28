@@ -384,3 +384,10 @@ test "trimmed child rows after optional fields" {
     positive(value, expected, .V1_6, "trimmed child rows")?
     positive(value, expected, .V1_7, "trimmed child rows")?
 }
+
+test "uniform nullable grandchildren" {
+    let value = parse_json(r#"{"rows":[{"a":{"b":{"x":1,"y":"pear tree"},"c":7}},{"a":{"b":{"x":2,"y":"apple tree"},"c":8}},{"a":{"b":null,"c":9}},{"a":{"c":10}},{"a":{"c":11}},{"a":{"c":12}}]}"#)?
+    let expected = "rows[6]:\na.b?.x\ta.b.y~* tree\ta.c+=7\n1\tpear\n2\tapple\nnull\n\n\n"
+    positive(value, expected, .V1_6, "uniform nullable grandchildren")?
+    positive(value, "rows: [{a:{b:{x:1,y:pear tree},c:7}},{a:{b:{x:2,y:apple tree},c:8}},{a:{b:null,c:9}},{a:{c:10}},{a:{c:11}},{a:{c:12}}]", .V1_7, "uniform nullable grandchildren")?
+}
