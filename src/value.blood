@@ -1,0 +1,314 @@
+namespace terset
+
+priv enum Repr { Utf8(str), Wtf8(Vec<u8>) }
+pub struct JsonString { priv repr: Repr }
+
+pub fn JsonString.from_str(s: str) -> JsonString { JsonString { repr: .Utf8(s.clone()) } }
+pub fn JsonString.as_bytes(s: JsonString) -> [u8] {
+    match s.repr {
+        .Utf8(t) => t,
+        .Wtf8(b) => b.view_of(),
+    }
+}
+pub fn JsonString.as_str(s: JsonString) -> Option<str> {
+    match s.repr {
+        .Utf8(t) => .Some(t.clone()),
+        .Wtf8(_) => .None,
+    }
+}
+pub fn JsonString.len(s: JsonString) -> u64 { s.as_bytes().len() }
+pub fn JsonString.has_lone_surrogates(s: JsonString) -> bool { s.repr is .Wtf8(_) }
+
+impl Eq for JsonString {
+    fn eq(a: JsonString, b: JsonString) -> bool { std.bytes.cmp(a.as_bytes(), b.as_bytes()) == .Equal }
+}
+impl Ord for JsonString {
+    fn cmp(a: JsonString, b: JsonString) -> Ordering { std.bytes.cmp(a.as_bytes(), b.as_bytes()) }
+    fn unordered(v: JsonString) -> bool { false }
+}
+impl Hash for JsonString {
+    @overflow(wrap)
+    fn hash(v: JsonString) -> u64 {
+        let h: u64 = 14695981039346656037
+        for byte in v.as_bytes() { h = (h ^ byte.to_u64()) * 1099511628211 }
+        h
+    }
+}
+
+// The sole path from UTF-16 to storage. Join adjacent pairs before encoding.
+priv fn from_units(units: [u16]) -> JsonString {
+    let b: Vec<u8> = []
+    let i: u64 = 0
+    while i < units.len() {
+        let cp = units[i].to_u32()
+        i += 1
+        if cp >= 0xd800 && cp <= 0xdbff && i < units.len() && units[i] >= 0xdc00 && units[i] <= 0xdfff {
+            cp = 65536 + ((cp - 0xd800) << 10) + (units[i].to_u32() - 0xdc00)
+            i += 1
+        }
+        if cp < 128 {
+            b.push(cp.to_u8())
+        } else {
+            if cp >= 65536 {
+                b.push(240 | (cp >> 18).to_u8())
+                b.push(128 | ((cp >> 12).to_u8() & 63))
+            } else if cp >= 2048 {
+                b.push(224 | (cp >> 12).to_u8())
+            }
+            let head: u8 = if cp < 2048 { 192 } else { 128 }
+            b.push(head | ((cp >> 6).to_u8() & 63))
+            b.push(128 | (cp.to_u8() & 63))
+        }
+    }
+    if (try std.text.from_utf8(b)).ok() is .Some(t) { return JsonString { repr: .Utf8(t.clone()) } }
+    JsonString { repr: .Wtf8(move b) }
+}
+
+priv fn append_units(mut out: Vec<u16>, cp: u32) {
+    if cp < 65536 { out.push(cp.to_u16()) }
+    else {
+        out.push(0xd800 | ((cp - 65536) >> 10).to_u16())
+        out.push(0xdc00 | (cp & 1023).to_u16())
+    }
+}
+
+priv fn units_of(s: JsonString) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let b = s.as_bytes()
+    let i: u64 = 0
+    while i < b.len() {
+        let first = b[i]
+        let mask: u8 = if first < 128 { 127 } else if first < 224 { 31 } else if first < 240 { 15 } else { 7 }
+        let cp = (first & mask).to_u32()
+        i += 1
+        while i < b.len() && (b[i] & 192) == 128 {
+            cp = (cp << 6) | (b[i] & 63).to_u32()
+            i += 1
+        }
+        append_units(mut out, cp)
+    }
+    out
+}
+
+pub fn JsonString.utf16_len(s: JsonString) -> u64 { units_of(s).len() }
+pub fn JsonString.cmp_utf16(a: JsonString, b: JsonString) -> Ordering {
+    let x = units_of(a)
+    let y = units_of(b)
+    for i in 0..std.num.min(x.len(), y.len()) {
+        if x[i] != y[i] { return x[i].cmp(y[i]) }
+    }
+    x.len().cmp(y.len())
+}
+
+pub enum JsonValue {
+    Null
+    Bool(bool)
+    Number(f64)
+    String(JsonString)
+    Array(Vec<JsonValue>)
+    Object(JsonObject)
+}
+
+@derive(Eq)
+pub struct Entry { pub key: JsonString, pub value: JsonValue }
+
+pub struct JsonObject {
+    priv entries: Vec<Entry>
+    priv index: std.BTreeMap<JsonString, u64>
+}
+
+pub fn JsonObject.new() -> JsonObject { JsonObject { entries: [], index: std.BTreeMap.new() } }
+pub fn JsonObject.len(o: JsonObject) -> u64 { o.entries.len() }
+
+/// Caller guarantees this key is absent.
+pub fn JsonObject.push_unique(mut o: JsonObject, move key: JsonString, move value: JsonValue) {
+    let n = o.len()
+    if n == 15 {
+        for i in 0..n { o.index.insert(o.entries[i].key.clone(), i) }
+    }
+    if n >= 15 { o.index.insert(key.clone(), n) }
+    o.entries.push(Entry { key: move key, value: move value })
+}
+
+impl Eq for JsonObject {
+    fn eq(a: JsonObject, b: JsonObject) -> bool {
+        if a.len() != b.len() { return false }
+        let left = a.ordered_entries_indices()
+        let right = b.ordered_entries_indices()
+        for i in 0..a.len() {
+            if a.entries[left[i]] != b.entries[right[i]] { return false }
+        }
+        true
+    }
+}
+impl Eq for JsonValue {
+    fn eq(a: JsonValue, b: JsonValue) -> bool {
+        match a {
+            .Null => b is .Null,
+            .Number(x) => b is .Number(y) && x.to_bits() == y.to_bits(),
+            .Bool(x) => b is .Bool(y) && x == y,
+            .String(x) => b is .String(y) && x == y,
+            .Array(x) => b is .Array(y) && x == y,
+            .Object(x) => b is .Object(y) && x == y,
+        }
+    }
+}
+
+// Clone one node at a time to avoid the VM's structural clone nesting limit.
+pub fn JsonValue.deep_clone(v: JsonValue) -> JsonValue {
+    match v {
+        .Object(o) => {
+            let result = JsonObject.new()
+            for entry in o.entries { result.push_unique(entry.key.clone(), entry.value.deep_clone()) }
+            .Object(move result)
+        },
+        .Array(items) => {
+            let result: Vec<JsonValue> = []
+            for item in items { result.push(item.deep_clone()) }
+            .Array(move result)
+        },
+        .Null => .Null,
+        .Bool(b) => .Bool(b),
+        .Number(n) => .Number(n),
+        .String(s) => .String(s.clone()),
+    }
+}
+
+priv fn find_key(o: JsonObject, key: JsonString) -> Option<u64> {
+    if o.len() >= 16 { return o.index.get_cloned(key) }
+    for i in 0..o.len() {
+        if o.entries[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn JsonObject.insert(mut o: JsonObject, move key: JsonString, move value: JsonValue) -> Option<JsonValue> {
+    if find_key(o, key) is .Some(i) {
+        return .Some(std.mem.replace(mut o.entries[i].value, move value))
+    }
+    o.push_unique(move key, move value)
+    .None
+}
+
+pub fn JsonObject.contains_json_key(o: JsonObject, key: JsonString) -> bool { find_key(o, key).is_some() }
+pub fn JsonObject.contains_key(o: JsonObject, key: str) -> bool { o.contains_json_key(JsonString.from_str(key)) }
+pub fn JsonObject.get_json_view(o: JsonObject, key: JsonString) -> Option<view JsonValue> from { o } {
+    if find_key(o, key) is .Some(i) { return .Some(o.entries[i].value) }
+    .None
+}
+pub fn JsonObject.get_view(o: JsonObject, key: str) -> Option<view JsonValue> from { o } {
+    o.get_json_view(JsonString.from_str(key))
+}
+
+// Ordinary properties share a sentinel above every legal array index.
+priv fn key_rank(key: JsonString) -> u64 {
+    let b = key.as_bytes()
+    if b.len() == 0 || b.len() > 10 || (b.len() > 1 && b[0] == '0') { return 4294967295 }
+    let n: u64 = 0
+    for c in b {
+        if c < '0' || c > '9' { return 4294967295 }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    std.num.min(n, 4294967295)
+}
+
+pub fn JsonObject.ordered_entries_indices(o: JsonObject) -> Vec<u64> {
+    let order: Vec<u64> = []
+    let numeric = false
+    for i in 0..o.len() {
+        order.push(i)
+        if key_rank(o.entries[i].key) < 4294967295 { numeric = true }
+    }
+    if numeric {
+        order.sort_by { a, b =>
+            let x = key_rank(o.entries[a].key)
+            let y = key_rank(o.entries[b].key)
+            if x == y { a.cmp(b) } else { x.cmp(y) }
+        }
+    }
+    order
+}
+pub fn JsonObject.ordered_entries(o: JsonObject) -> Vec<Entry> {
+    let result: Vec<Entry> = []
+    for i in o.ordered_entries_indices() {
+        result.push(Entry { key: o.entries[i].key.clone(), value: o.entries[i].value.deep_clone() })
+    }
+    result
+}
+pub fn JsonObject.normalize_key_order(mut o: JsonObject) {
+    let result = JsonObject.new()
+    for i in o.ordered_entries_indices() {
+        let value = std.mem.replace(mut o.entries[i].value, .Null)
+        result.push_unique(o.entries[i].key.clone(), move value)
+    }
+    o = move result
+}
+
+priv fn set_path(mut target: JsonObject, path: [JsonString], move value: JsonValue) fails { Error } {
+    if path.len() == 0 { fail Error.syntax("Empty column path.") }
+    let parents: Vec<Vec<JsonString>> = []
+    put_path(mut target, path, 0, move value, false, mut parents)?
+}
+
+priv fn set_entry_path(mut target: JsonObject, path: [JsonString], move value: JsonValue, mut parents: Vec<Vec<JsonString>>) fails { Error } {
+    if path.len() == 0 { fail Error.syntax("Expected root field.") }
+    put_path(mut target, path, 0, move value, true, mut parents)?
+}
+
+priv fn put_path(mut target: JsonObject, path: [JsonString], at: u64, move value: JsonValue, entry: bool, mut parents: Vec<Vec<JsonString>>) fails { Error } {
+    let key = path[at].clone()
+    let pos = find_key(target, key)
+    let prefix: Vec<JsonString> = []
+    if entry {
+        for i in 0..=at { prefix.push(path[i].clone()) }
+    }
+    if at + 1 == path.len() {
+        if pos.is_some() {
+            if entry && (at > 0 || parents.contains(prefix)) { fail Error.syntax("Duplicate or conflicting entry path.") }
+            fail Error.syntax("Duplicate key.")
+        }
+        target.push_unique(move key, move value)
+        return
+    }
+    let i = pos ?? target.len()
+    if pos.is_none() {
+        target.push_unique(move key, .Object(JsonObject.new()))
+        if entry { parents.push(move prefix) }
+    } else if entry && !parents.contains(prefix) {
+        fail Error.syntax("Duplicate or conflicting entry path.")
+    }
+    if !(target.entries[i].value is .Object(_)) { fail Error.syntax("Conflicting column paths.") }
+    let old = std.mem.replace(mut target.entries[i].value, .Null)
+    match move old {
+        .Object(child) => {
+            let result = try put_path(mut child, path, at + 1, move value, entry, mut parents)
+            target.entries[i].value = .Object(move child)
+            if move result is .Err(e) { fail e }
+        },
+        _ => fail Error.syntax("Expected object."),
+    }
+}
+
+pub fn JsonObject.is_empty(o: JsonObject) -> bool { o.entries.is_empty() }
+pub fn JsonValue.from_str(s: str) -> JsonValue { .String(JsonString.from_str(s)) }
+pub fn JsonValue.array(move items: Vec<JsonValue>) -> JsonValue { .Array(move items) }
+pub fn JsonValue.object(move o: JsonObject) -> JsonValue { .Object(move o) }
+pub fn JsonValue.is_null(v: JsonValue) -> bool { v is .Null }
+pub fn JsonValue.as_bool(v: JsonValue) -> Option<bool> {
+    if v is .Bool(b) { .Some(b) } else { .None }
+}
+pub fn JsonValue.as_f64(v: JsonValue) -> Option<f64> {
+    if v is .Number(n) { .Some(n) } else { .None }
+}
+pub fn JsonValue.as_str(v: JsonValue) -> Option<str> {
+    if v is .String(s) { s.as_str() } else { .None }
+}
+pub fn JsonValue.as_json_string(v: JsonValue) -> Option<view JsonString> {
+    if v is .String(s) { .Some(s) } else { .None }
+}
+pub fn JsonValue.as_array(v: JsonValue) -> Option<view Vec<JsonValue>> {
+    if v is .Array(items) { .Some(items) } else { .None }
+}
+pub fn JsonValue.as_object(v: JsonValue) -> Option<view JsonObject> {
+    if v is .Object(o) { .Some(o) } else { .None }
+}

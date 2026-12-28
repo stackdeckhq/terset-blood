@@ -1,0 +1,207 @@
+namespace terset
+
+test "depth errors preserve category and message" {
+    let e = Error.depth_limit()
+    assert e.kind == ErrorKind.DepthLimit
+    assert e.message == "Maximum JSON depth is 500."
+}
+
+test "canonical UTF16 and byte identity" {
+    let pair = from_units([0xd83d, 0xde00])
+    let face = JsonString.from_str("😀")
+    assert pair == face && pair.hash() == face.hash()
+    assert pair.len() == 4 && face.utf16_len() == 2
+    assert pair.as_str() == .Some("😀")
+    let lone = from_units([0xd800])
+    assert lone.has_lone_surrogates() && lone.as_str().is_none()
+    assert std.bytes.cmp(lone.as_bytes(), b"\xed\xa0\x80") == .Equal
+    assert face > JsonString.from_str("")
+    assert face.cmp_utf16(JsonString.from_str("")) == .Less
+    assert JsonString.from_str("é") != JsonString.from_str("é")
+    let tree: std.BTreeMap<JsonString, u64> = std.BTreeMap.new()
+    tree.insert(move pair, 1)
+    assert tree.get_cloned(face) == .Some(1)
+}
+
+test "recursive clone equality and drop at depth 500" {
+    let v: JsonValue = .Null
+    for i in 0u64..500 {
+        let o = JsonObject.new()
+        o.push_unique(JsonString.from_str("a"), move v)
+        v = .Object(move o)
+    }
+    let copy = v.deep_clone()
+    assert v == copy
+    assert JsonValue.Number(-0.0) != JsonValue.Number(0.0)
+}
+
+test "ordered keys and indexed replacements" {
+    let a = JsonObject.new()
+    let keys: Vec<str> = ["01", "4294967295", "4294967294", "10", "2", "0", "field"]
+    for k in keys { a.insert(JsonString.from_str(k), .Null) }
+    assert a.ordered_entries_indices() == [5, 4, 3, 2, 0, 1, 6]
+    for i in 0u64..80 {
+        a.insert(JsonString.from_str("k$i"), .Number(i.to_f64()))
+        assert a.contains_key("k$i")
+    }
+    assert a.insert(JsonString.from_str("k5"), .Bool(true)) == .Some(.Number(5.0))
+    let b = a.clone()
+    a.normalize_key_order()
+    assert a == b && a.len() == 87
+    assert a.ordered_entries()[0].key == JsonString.from_str("0")
+    assert a.get_view("k5") is .Some(.Bool(true))
+    assert a.get_view("absent").is_none()
+    for i in 0u64..80 { assert a.contains_json_key(JsonString.from_str("k$i")) }
+    let x = JsonObject.new()
+    let y = JsonObject.new()
+    x.push_unique(JsonString.from_str("x"), .Null)
+    x.push_unique(JsonString.from_str("y"), .Null)
+    y.push_unique(JsonString.from_str("y"), .Null)
+    y.push_unique(JsonString.from_str("x"), .Null)
+    assert x != y
+}
+
+test "eight segments share mutable parents and reject conflicts" {
+    let o = JsonObject.new()
+    let path: Vec<JsonString> = []
+    for i in 0u64..8 { path.push(JsonString.from_str("k$i")) }
+    assert (try set_path(mut o, path, .Bool(true))).is_ok()
+    assert (try set_path(mut o, path, .Null)).is_err()
+    assert (try set_path(mut o, path[..0], .Null)).is_err()
+    let prefixes: Vec<Vec<JsonString>> = []
+    assert (try set_entry_path(mut o, path, .Null, mut prefixes)).is_err()
+    let p = JsonObject.new()
+    assert (try set_entry_path(mut p, path, .Bool(true), mut prefixes)).is_ok()
+    assert p == o && prefixes.len() == 7
+    path[7] = JsonString.from_str("other")
+    assert (try set_entry_path(mut p, path, .Null, mut prefixes)).is_ok()
+    assert p != o
+    path.push(JsonString.from_str("below"))
+    assert (try set_path(mut p, path, .Null)).is_err()
+}
+
+// Binary64 bits and String(number) generated with Node v24.22.1.
+test "ECMAScript shortest number layout" {
+    assert format_js_number(std.f64.from_bits(0x0000000000000000)) == "0"
+    assert format_js_number(std.f64.from_bits(0x8000000000000000)) == "0"
+    assert format_js_number(std.f64.from_bits(0x3ff0000000000000)) == "1"
+    assert format_js_number(std.f64.from_bits(0xbff0000000000000)) == "-1"
+    assert format_js_number(std.f64.from_bits(0x3fb999999999999a)) == "0.1"
+    assert format_js_number(std.f64.from_bits(0x3ee4f8b588e368f1)) == "0.00001"
+    assert format_js_number(std.f64.from_bits(0x3eb0c6f7a0b5ed8d)) == "0.000001"
+    assert format_js_number(std.f64.from_bits(0x3e7ad7f29abcaf48)) == "1e-7"
+    assert format_js_number(std.f64.from_bits(0xbe7ad7f29abcaf48)) == "-1e-7"
+    assert format_js_number(std.f64.from_bits(0x3e45798ee2308c3a)) == "1e-8"
+    assert format_js_number(std.f64.from_bits(0x4341c37937e08000)) == "10000000000000000"
+    assert format_js_number(std.f64.from_bits(0x4415af1d78b58c40)) == "100000000000000000000"
+    assert format_js_number(std.f64.from_bits(0x444b1ae4d6e2ef50)) == "1e+21"
+    assert format_js_number(std.f64.from_bits(0xc44b1ae4d6e2ef50)) == "-1e+21"
+    assert format_js_number(std.f64.from_bits(0x4450ab6b74cb909e)) == "1.23e+21"
+    assert format_js_number(std.f64.from_bits(0x3ff3c0ca428c59fb)) == "1.2345678901234567"
+    assert format_js_number(std.f64.from_bits(0x43abc16d674ec801)) == "1000000000000000100"
+    assert format_js_number(std.f64.from_bits(0x433fffffffffffff)) == "9007199254740991"
+    assert format_js_number(std.f64.from_bits(0x4340000000000000)) == "9007199254740992"
+    assert format_js_number(std.f64.from_bits(0x0000000000000001)) == "5e-324"
+    assert format_js_number(std.f64.from_bits(0x0000000000000002)) == "1e-323"
+    assert format_js_number(std.f64.from_bits(0x000fffffffffffff)) == "2.225073858507201e-308"
+    assert format_js_number(std.f64.from_bits(0x0010000000000000)) == "2.2250738585072014e-308"
+    assert format_js_number(std.f64.from_bits(0x7fefffffffffffff)) == "1.7976931348623157e+308"
+    assert format_js_number(std.f64.from_bits(0x3feb0e7009b61ce0)) == "0.8455124082255701"
+    assert format_js_number(std.f64.from_bits(0x43143ff3c1cb0959)) == "1424953923781206.2"
+    assert format_js_number(std.f64.from_bits(0x43143ff3c1cb095b)) == "1424953923781206.8"
+    assert format_js_number(std.f64.from_bits(0x41b3de4355555555)) == "333333333.3333333"
+    assert format_js_number(std.f64.from_bits(0x3ff0000000000001)) == "1.0000000000000002"
+    assert format_js_number(std.f64.from_bits(0x3eb0c6f7a0b5ed8c)) == "9.999999999999997e-7"
+    assert format_js_number(std.f64.from_bits(0x444b1ae4d6e2ef4f)) == "999999999999999900000"
+    assert format_js_number(std.f64.from_bits(0x44b52d02c7e14af6)) == "1e+23"
+}
+
+test "strict string literal decoding" {
+    let s = parse_json_string_literal(r#""\uD800a\udc00\ud83d\ude00é""#, false) ?? JsonString.from_str("")
+    assert s == from_units([0xd800, 97, 0xdc00, 0xd83d, 0xde00, 233])
+    assert s.utf16_len() == 6 && s.has_lone_surrogates()
+    assert (try parse_json_string_literal("\"a\"  ", true)).is_ok()
+    let bad: Vec<str> = ["", "\"", " \"x\"", "\"x\"\t", "\"a\n\"", r#""\x00""#, r#""\u123""#, r#""\uQQQQ""#]
+    for x in bad { assert (try parse_json_string_literal(x, true)).is_err() }
+    assert (try parse_json_string_literal("\"x\" ", false)).is_err()
+}
+
+test "compact string escaping" {
+    let source = r#""\uD800\/\u0000\u001F\b\t\n\f\r\"\\\ud83d\ude00é""#
+    let s = parse_json_string_literal(source, false) ?? JsonString.from_str("")
+    assert stringify_json_string(s) == r#""\ud800/\u0000\u001f\b\t\n\f\r\"\\😀é""#
+    assert stringify_json_str("é\n\t") == r#""é\n\t""#
+}
+
+test "JSON grammar and duplicate properties" {
+    let bad: Vec<str> = ["", "true0", "null true", "01", "-01", "+1", "1.", ".5", "1e", "1e-", "1e999", "NaN", "Infinity", "[1,]", "[,]", "[1 2]", "{a:1}", "{\"a\":}", "{\"a\":0,}", "\x0cnull", "\"a\"x"]
+    for text in bad { assert (try parse_json(text)).is_err() }
+    let obj = parse_json(" \t{\"a\":1,\"b\":null,\"a\":2}\r\n") ?? JsonValue.Null
+    assert obj is .Object(o) && o.len() == 2 && o.get_view("a") is .Some(.Number(n)) && n == 2.0
+    assert (parse_json("-0") ?? JsonValue.Null) == .Number(-0.0)
+    assert (parse_json("-1.25E+2") ?? JsonValue.Null) == .Number(-125.0)
+    assert (parse_json("5e-324") ?? JsonValue.Null) == .Number(std.f64.from_bits(1))
+    assert (try parse_json_at_depth("[null]", 500)).err() == .Some(Error.depth_limit())
+    assert (try parse_json_at_depth("[]", 500)).is_ok()
+}
+
+priv fn nested(open: str, close: str, count: u64) -> str {
+    let text = ""
+    for i in 0..count { text.push(open) }
+    text.push("null")
+    for i in 0..count { text.push(close) }
+    text
+}
+
+test "round trip depth 500 and refuse depth 501" {
+    let opens: Vec<str> = ["[", "{\"x\":"]
+    let closes: Vec<str> = ["]", "}"]
+    for i in 0u64..2 {
+        let text = nested(opens[i], closes[i], 500)
+        let value = parse_json(text) ?? JsonValue.Null
+        assert value.to_compact_json() == text
+        let other = value.deep_clone()
+        assert other == value
+        assert (try validate_value(other, 0, false)).is_ok()
+        assert (try validate_value(other, 1, false)).err() == .Some(Error.depth_limit())
+        let too_deep = nested(opens[i], closes[i], 501)
+        assert (try parse_json(too_deep)).err() == .Some(Error.depth_limit())
+    }
+}
+
+test "compact JSON and number validation" {
+    let text = r#"{"b":[1,true,null,false,{},[]],"2":"\uD800","1":0,"b":[true,false,null,{},[]]}"#
+    let v = JsonValue.parse_json(text) ?? JsonValue.Null
+    assert stringify_json(v) == r#"{"1":0,"2":"\ud800","b":[true,false,null,{},[]]}"#
+    let negative = parse_json("[-0.0]") ?? JsonValue.Null
+    assert (try validate_value(negative, 0, false)).err() is .Some(e) && e.kind == .InvalidInput
+    assert (try validate_value(negative, 0, true)).err() is .Some(e) && e.kind == .Syntax
+}
+
+test "value constructors and borrowed accessors" {
+    let text = JsonValue.from_str("text")
+    assert text.as_str() == .Some("text")
+    assert text.as_json_string() is .Some(s) && s.len() == 4
+    assert text.as_bool().is_none() && text.as_object().is_none()
+    assert JsonValue.Null.is_null()
+    assert JsonValue.Bool(true).as_bool() == .Some(true)
+    assert JsonValue.Number(42.0).as_f64() == .Some(42.0)
+    let list = JsonValue.array([.Null, .Bool(false)])
+    assert list.as_array() is .Some(items) && items.len() == 2
+    let obj = JsonValue.object(JsonObject.new())
+    assert obj.as_object() is .Some(o) && o.is_empty()
+}
+
+test "codec surface reports unimplemented operations" {
+    let options = EncodeOptions.with_profile(.Compact)
+    assert options.format == .V1_7 && EncodeOptions.with_profile(.Readable).format == .V1_5
+    assert RULES.starts_with("Tables use")
+    let expected = Error.syntax("not yet implemented")
+    assert (try encode(.Null)).err() == .Some(expected.clone())
+    assert (try encode_with(.Null, options)).err() == .Some(expected.clone())
+    assert (try encode_with_rules(.Null, options)).err() == .Some(expected.clone())
+    assert (try decode("")).err() == .Some(expected.clone())
+    assert (try rules_for("")).err() == .Some(expected.clone())
+    assert (try static_rules(options)).err() == .Some(move expected)
+    assert Error.invalid_format("bad").kind == .InvalidFormat
+}

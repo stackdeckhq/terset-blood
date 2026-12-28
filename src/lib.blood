@@ -1,0 +1,29 @@
+namespace terset
+
+@derive(Copy, Eq)
+pub enum FormatVersion { V1_0, V1_1, V1_2, V1_3, V1_4, V1_5, V1_6, V1_7 }
+
+@derive(Copy, Eq)
+pub enum EncodeProfile { Compact, Readable }
+
+@derive(Copy, Eq)
+pub struct EncodeOptions { pub format: FormatVersion = .V1_7 }
+
+pub fn EncodeOptions.with_profile(profile: EncodeProfile) -> EncodeOptions {
+    EncodeOptions { format: match profile { .Compact => .V1_7, .Readable => .V1_5 } }
+}
+
+pub struct EncodedWithRules { pub text: str, pub rules: str }
+
+pub const RULES: str = "Tables use tab-separated headers and rows. Empty cells mean absent. After the header columns, a row lists its other fields as name=value. A field a row does not list is absent. A row with fewer cells than the header lists all its fields as name=value. JSON quotes distinguish numeric, boolean or null text from scalars. Nested cells use JSON. A leading bare id header marks string IDs. name{N} has N entries; the @key column holds each entry's key and is not a field. Header a.b is field b in object a. Key a/b is field b in object a. A cell written as name=value under its own column belongs to that column."
+
+pub fn encode(value: JsonValue) -> str fails { Error } { encode_with(value, EncodeOptions {})? }
+pub fn encode_with(value: JsonValue, options: EncodeOptions) -> str fails { Error } {
+    fail Error.syntax("not yet implemented")
+}
+pub fn encode_with_rules(value: JsonValue, options: EncodeOptions) -> EncodedWithRules fails { Error } {
+    fail Error.syntax("not yet implemented")
+}
+pub fn decode(text: str) -> JsonValue fails { Error } { fail Error.syntax("not yet implemented") }
+pub fn rules_for(text: str) -> str fails { Error } { fail Error.syntax("not yet implemented") }
+pub fn static_rules(options: EncodeOptions) -> str fails { Error } { fail Error.syntax("not yet implemented") }

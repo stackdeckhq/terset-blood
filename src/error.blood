@@ -1,0 +1,15 @@
+namespace terset
+
+@derive(Copy, Eq)
+pub enum ErrorKind { InvalidInput, Syntax, DepthLimit, InvalidFormat }
+
+@derive(Eq)
+pub struct Error {
+    pub kind: ErrorKind
+    pub message: str
+}
+
+pub fn Error.syntax(message: str) -> Error { Error { kind: .Syntax, message: message.clone() } }
+pub fn Error.invalid_input(message: str) -> Error { Error { kind: .InvalidInput, message: message.clone() } }
+pub fn Error.invalid_format(message: str) -> Error { Error { kind: .InvalidFormat, message: message.clone() } }
+pub fn Error.depth_limit() -> Error { Error { kind: .DepthLimit, message: "Maximum JSON depth is 500." } }
