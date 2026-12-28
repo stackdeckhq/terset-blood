@@ -218,10 +218,19 @@ priv fn child_schema(lines: [str], mut at: u64, level: u64, keyed: bool) -> Chil
     let children: Vec<Child> = []
     let names: std.BTreeMap<JsonString, bool> = std.BTreeMap.new()
     let active: u64 = 0
+    let modified = false
     for i in 0..width {
+        if keyed && i == 0 {
+            active += 1
+            continue
+        }
+        let child = child_heading(fields[i])
+        if !child && (modifier_start(fields[i]) < fields[i].len() || (!fields[i].starts_with("\"") && fields[i].contains("?."))) {
+            modified = true
+        }
         if hoisted_heading(fields[i]) { continue }
         active += 1
-        if (keyed && i == 0) || !child_heading(fields[i]) { continue }
+        if !child { continue }
         let name = fields[i][..fields[i].len() - 2].clone()
         if !name.starts_with("\"") && !is_simple_segment(name) { fail Error.syntax("Invalid child heading.") }
         let field = read_key(name)?
@@ -231,7 +240,7 @@ priv fn child_schema(lines: [str], mut at: u64, level: u64, keyed: bool) -> Chil
         let table = child_schema(lines, mut at, level + 1, false)?
         children.push(Child { field: move field, name: move name, position: active - 1, groups: [], table: move table })
     }
-    ChildTable { header: std.text.join(fields, "\t"), width: active, rows: [], children: move children }
+    ChildTable { header: std.text.join(fields, "\t"), width: active, trim: modified && width == fields.len(), rows: [], children: move children }
 }
 
 priv fn child_row(lines: [str], mut at: u64, level: u64, mut t: ChildTable, mut f: RuleFeatures) fails { Error } {
@@ -266,7 +275,10 @@ priv fn child_row(lines: [str], mut at: u64, level: u64, mut t: ChildTable, mut 
         return
     }
     let cells = raw.split("\t")
-    if raw == "" && omitted.len() == t.width { cells.clear() }
+    if raw == "" && (t.trim || omitted.len() == t.width) { cells.clear() }
+    if t.trim {
+        while cells.len() + omitted.len() < t.width { cells.push("") }
+    }
     let restored: Vec<str> = []
     let slot: u64 = 0
     let group: u64 = 0
@@ -280,7 +292,9 @@ priv fn child_row(lines: [str], mut at: u64, level: u64, mut t: ChildTable, mut 
             slot += 1
         }
     }
-    t.rows.push(std.text.join(restored, "\t"))
+    let line = std.text.join(restored, "\t")
+    if t.trim { line = trim_cells(line) }
+    t.rows.push(move line)
 }
 
 // Restore each list in place so the parent's insertion order is unchanged.

@@ -370,3 +370,17 @@ test "named cells after hoisted columns" {
     positive(value, expected, .V1_6, "named cells after hoisted columns")?
     positive(value, expected, .V1_7, "named cells after hoisted columns")?
 }
+
+test "trimmed child rows" {
+    let value = parse_json(r#"{"orders":[{"id":1,"lines":[{"sku":"pear-0","qty":0},{"sku":"plum-0","qty":2}],"note":"rush","ref":"A0"},{"id":2,"lines":[{"sku":"pear-3","qty":1},{"sku":"plum-5","qty":2}]},{"id":3,"lines":[{"sku":"pear-6","qty":2},{"sku":"plum-10","qty":2}]},{"id":4,"lines":[{"sku":"pear-9","qty":3},{"sku":"plum-15","qty":2}]},{"id":5,"lines":[{"sku":"pear-12","qty":0},{"sku":"plum-20","qty":2}],"note":"rush","ref":"A4"},{"id":6,"lines":[{"sku":"pear-15","qty":1},{"sku":"plum-25","qty":2}]},{"id":7,"lines":[{"sku":"pear-18","qty":2},{"sku":"plum-30","qty":2}]},{"id":8,"lines":[{"sku":"pear-21","qty":3},{"sku":"plum-35","qty":2}]},{"id":9,"lines":[{"sku":"pear-24","qty":0},{"sku":"plum-40","qty":2}],"note":"rush","ref":"A8"},{"id":10,"lines":[{"sku":"pear-27","qty":1},{"sku":"plum-45","qty":2}]},{"id":11,"lines":[{"sku":"pear-30","qty":2},{"sku":"plum-50","qty":2}]},{"id":12,"lines":[{"sku":"pear-33","qty":3},{"sku":"plum-55","qty":2}]}]}"#)?
+    let expected = "orders[12]:\nid+=1\tlines[]\tnote\tref\n sku~p*\tqty=2\nrush\tA0\n ear-0\t0\n lum-0\n\n ear-3\t1\n lum-5\n\n ear-6\n lum-10\n\n ear-9\t3\n lum-15\nrush\tA4\n ear-12\t0\n lum-20\n\n ear-15\t1\n lum-25\n\n ear-18\n lum-30\n\n ear-21\t3\n lum-35\nrush\tA8\n ear-24\t0\n lum-40\n\n ear-27\t1\n lum-45\n\n ear-30\n lum-50\n\n ear-33\t3\n lum-55"
+    positive(value, expected, .V1_6, "trimmed child rows")?
+    positive(value, expected, .V1_7, "trimmed child rows")?
+}
+
+test "trimmed child rows after optional fields" {
+    let value = parse_json(r#"{"orders":[{"id":1,"note":"rush","ref":"A0","lines":[{"sku":"pear-0","qty":0},{"sku":"plum-0","qty":2}]},{"id":2,"lines":[{"sku":"pear-3","qty":1},{"sku":"plum-5","qty":2}]},{"id":3,"lines":[{"sku":"pear-6","qty":2},{"sku":"plum-10","qty":2}]},{"id":4,"lines":[{"sku":"pear-9","qty":3},{"sku":"plum-15","qty":2}]},{"id":5,"note":"rush","ref":"A4","lines":[{"sku":"pear-12","qty":0},{"sku":"plum-20","qty":2}]},{"id":6,"lines":[{"sku":"pear-15","qty":1},{"sku":"plum-25","qty":2}]},{"id":7,"lines":[{"sku":"pear-18","qty":2},{"sku":"plum-30","qty":2}]},{"id":8,"lines":[{"sku":"pear-21","qty":3},{"sku":"plum-35","qty":2}]},{"id":9,"note":"rush","ref":"A8","lines":[{"sku":"pear-24","qty":0},{"sku":"plum-40","qty":2}]},{"id":10,"lines":[{"sku":"pear-27","qty":1},{"sku":"plum-45","qty":2}]},{"id":11,"lines":[{"sku":"pear-30","qty":2},{"sku":"plum-50","qty":2}]},{"id":12,"lines":[{"sku":"pear-33","qty":3},{"sku":"plum-55","qty":2}]}]}"#)?
+    let expected = "orders[12]:\nid+=1\tnote\tref\tlines[]\n sku~p*\tqty=2\nrush\tA0\n ear-0\t0\n lum-0\n\n ear-3\t1\n lum-5\n\n ear-6\n lum-10\n\n ear-9\t3\n lum-15\nrush\tA4\n ear-12\t0\n lum-20\n\n ear-15\t1\n lum-25\n\n ear-18\n lum-30\n\n ear-21\t3\n lum-35\nrush\tA8\n ear-24\t0\n lum-40\n\n ear-27\t1\n lum-45\n\n ear-30\n lum-50\n\n ear-33\t3\n lum-55"
+    positive(value, expected, .V1_6, "trimmed child rows")?
+    positive(value, expected, .V1_7, "trimmed child rows")?
+}
