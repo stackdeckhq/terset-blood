@@ -1,7 +1,7 @@
 # terset-blood
 
 > **Experimental / pre-alpha.** This standalone prototype pins Blood v0.0.25.
-> Blood is pre-alpha and has no central package registry. Use a local checkout.
+> Blood is pre-alpha and has no central package registry yet.
 
 Terset encodes a JSON object or array as compact text for language model prompts.
 This library has zero runtime dependencies. Its manifest declares `caps: []`.
@@ -11,36 +11,44 @@ The default Compact profile writes Format 1.7. Readable writes Format 1.5.
 The decoder accepts canonical documents in Formats 1.0 through 1.7.
 The Write profile, Log profile and CLI are outside this prototype.
 
+## Install
+
+Requires Blood v0.0.25 (`toolchain: "0.0.25"`). Add directly from GitHub:
+
+```sh
+blood pkg add github:stackdeckhq/terset-blood@v0.1.0
+```
+
 ## Quick start
 
-This example runs in the package's `terset` namespace. Use `rules_for` for
-guidance tailored to one document, or `static_rules` for a reusable prompt.
-Use `encode_with_rules` when you need both the text and its guidance.
+Use `terset.rules_for` for guidance tailored to one document, or
+`terset.static_rules` for a reusable prompt. Use `terset.encode_with_rules`
+when you need both the text and its guidance.
 
 ```blood
-namespace terset
+namespace app
 
 test "quick start" {
-    let value = parse_json(r#"[{"a":1,"b":"x"},{"a":2,"b":"y"}]"#)?
-    let text = encode(value)?
-    assert decode(text)? == value
+    let value = terset.parse_json(r#"[{"a":1,"b":"x"},{"a":2,"b":"y"}]"#)?
+    let text = terset.encode(value)?
+    assert terset.decode(text)? == value
 
-    let rules = rules_for(text)?
-    let compact = EncodeOptions {}
-    let guidance = static_rules(compact)
+    let rules = terset.rules_for(text)?
+    let compact = terset.EncodeOptions {}
+    let guidance = terset.static_rules(compact)
     assert guidance.contains("@dict")
 
-    let readable = EncodeOptions.with_profile(.Readable)
-    let plain = encode_with(value, readable)?
-    assert decode(plain)? == value
+    let readable = terset.EncodeOptions.with_profile(.Readable)
+    let plain = terset.encode_with(value, readable)?
+    assert terset.decode(plain)? == value
 
-    let pair = encode_with_rules(value, compact)?
+    let pair = terset.encode_with_rules(value, compact)?
     assert pair.text == text && pair.rules == rules
 }
 ```
 
-To pin a format, pass an option such as `EncodeOptions { format: .V1_6 }`.
-Invalid inputs return a typed `Error`. JSON roots must be objects or arrays.
+To pin a format, pass an option such as `terset.EncodeOptions.with_format(.V1_6)`.
+Invalid inputs return a typed `terset.Error`. JSON roots must be objects or arrays.
 The maximum JSON depth is 500.
 
 ## Verification

@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    name: Blood 0.0.25 conformance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out terset-blood
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: terset-blood
+          persist-credentials: false
+
+      - name: Check out pinned Terset conformance fixtures
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: stackdeckhq/terset
+          ref: 7ca599928e7ea1dfed9d531335acf3e21a798dab
+          path: terset
+          persist-credentials: false
+
+      - name: Verify Clang 16+
+        run: clang --version
+
+      - name: Install Blood 0.0.25
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.25
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check, lint and test
+        working-directory: terset-blood
+        run: |
+          blood --version
+          blood check
+          blood lint
+          blood test
+          blood test --engine native --release
