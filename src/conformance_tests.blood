@@ -363,3 +363,10 @@ test "inline public depth boundary" {
     assert (try decode("[$s]")).err() == .Some(Error.depth_limit())
     assert (try rules_for("[$s]")).err() == .Some(Error.depth_limit())
 }
+
+test "named cells after hoisted columns" {
+    let value = parse_json(r#"{"r":[{"id":0,"kind":"invoice"},{"id":1,"kind":"invoice"},{"id":2,"kind":"invoice"},{"id":3,"kind":"invoice","note":"late"},{"id":4,"kind":"invoice"},{"id":5,"kind":"invoice"},{"id":6,"kind":"invoice"},{"id":7,"kind":"invoice"},{"id":8,"kind":"invoice"},{"id":9,"kind":"invoice"},{"id":10,"kind":"invoice"},{"id":11,"kind":"invoice"},{"id":12,"kind":"invoice"},{"id":13,"kind":"invoice"},{"id":14,"kind":"invoice"},{"id":15,"kind":"invoice"},{"id":16,"kind":"invoice"},{"id":17,"kind":"invoice"},{"id":18,"kind":"invoice"},{"id":19,"kind":"invoice"}]}"#)?
+    let expected = "r[20]:\nid+=0\tkind==invoice\tname=value\n\n\n\nnote=late\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    positive(value, expected, .V1_6, "named cells after hoisted columns")?
+    positive(value, expected, .V1_7, "named cells after hoisted columns")?
+}

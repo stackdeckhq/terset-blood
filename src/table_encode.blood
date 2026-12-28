@@ -226,7 +226,7 @@ priv fn needs_label(c: Column, breaks: [bool]) -> bool {
 }
 
 // Column rendering is isolated from order, flattening and split selection.
-priv fn render_columns(cols: [Column], keys: [str], ids: bool, lone_ids: bool, broken: bool, skip: [Child], mut stats: CompactStats, mut plan: TablePlan) {
+priv fn render_columns(cols: [Column], keys: [str], ids: bool, lone_ids: bool, broken: bool, skip: [Child], mut stats: CompactStats, mut plan: TablePlan) -> bool {
     let keyed = keys.len() > 0
     let modifiers: Vec<Encoding> = []
     let active: u64 = 0
@@ -287,6 +287,7 @@ priv fn render_columns(cols: [Column], keys: [str], ids: bool, lone_ids: bool, b
             plan.rows[slot.row].push(raw)
         }
     }
+    emitted
 }
 
 priv fn plan_table(rows: [JsonObject], keys: [str], format: FormatVersion, limit: u64, singleton: bool, skip: [Child], mut stats: CompactStats) -> Option<TablePlan> {
@@ -333,7 +334,7 @@ priv fn plan_table(rows: [JsonObject], keys: [str], format: FormatVersion, limit
         headings: [], named: broken || split < fields.len(), rows: Vec.filled<str>(rows.len(), ""),
         breaks: move breaks, price: if broken { price } else { .None },
     }
-    render_columns(cols, keys, ids, lone_ids, broken, skip, mut stats, mut plan)
+    let positional = render_columns(cols, keys, ids, lone_ids, broken, skip, mut stats, mut plan)
     if plan.trim {
         for i in 0..plan.rows.len() { plan.rows[i] = trim_cells(plan.rows[i]) }
     }
@@ -341,7 +342,7 @@ priv fn plan_table(rows: [JsonObject], keys: [str], format: FormatVersion, limit
         let names: std.BTreeMap<JsonString, str> = std.BTreeMap.new()
         for j in split..fields.len() { names.insert(fields[j].clone(), named_key(fields[j])) }
         for i in 0..rows.len() {
-            let sep = !plan.breaks[i] && !plan.headings.is_empty()
+            let sep = !plan.breaks[i] && positional
             for j in rows[i].ordered_entries_indices() {
                 let entry = rows[i].entries[j]
                 let name = ""
