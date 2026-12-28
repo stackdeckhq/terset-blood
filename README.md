@@ -16,7 +16,7 @@ The Write profile, Log profile and CLI are outside this prototype.
 Requires Blood v0.0.25 (`toolchain: "0.0.25"`). Add directly from GitHub:
 
 ```sh
-blood pkg add github:stackdeckhq/terset-blood@v0.1.0
+blood pkg add github:stackdeckhq/terset-blood@v0.1.0 --name terset
 ```
 
 ## Quick start
